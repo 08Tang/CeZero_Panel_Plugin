@@ -1006,10 +1006,9 @@
               </div>
 
               <div class="ngs-field ngs-split-extra" id="ng-php-box">
-                <label>PHP-FPM 端口</label>
+                <label>PHP-FPM 端口（默认 9000）</label>
                 <input type="number" id="f-php-port" value="${s.php_port}" min="1" max="65535"
                        placeholder="9000">
-                <div class="hint">默认 9000</div>
               </div>
             </div>
 
@@ -1174,10 +1173,9 @@
               </div>
 
               <div class="ngs-field ngs-split-extra" id="ng-e404-box">
-                <label>404 页面文件</label>
+                <label>404 页面文件（相对站点根目录）</label>
                 <input type="text" id="f-e404-page" value="${esc(s.error_404_page)}"
                        placeholder="404.html" spellcheck="false">
-                <div class="hint">相对站点根目录</div>
               </div>
             </div>
 
@@ -1194,10 +1192,9 @@
               </div>
 
               <div class="ngs-field ngs-split-extra" id="ng-e502-box">
-                <label>502 页面文件</label>
+                <label>502 页面文件（相对站点根目录）</label>
                 <input type="text" id="f-e502-page" value="${esc(s.error_502_page)}"
                        placeholder="502.html" spellcheck="false">
-                <div class="hint">相对站点根目录</div>
               </div>
             </div>
           </div>
