@@ -247,15 +247,15 @@
     } else {
       $('ng-dot').className = 'ng-dot ' + (info.running ? 'on' : 'off');
       $('ng-state').textContent = info.running ? '运行中' : '已停止';
-      $('ng-sub').textContent = info.running
-        ? `PID ${(info.pids || []).join(', ') || '—'} · 端口 ${info.port}`
-        : `端口 ${info.port}`;
+      // 状态行只留一句话，PID/端口挪到下面的信息格里
+      $('ng-sub').textContent = '';
 
       const facts = [
         ['版本', info.version || '—'],
         ['端口', String(info.port || '—') + (info.listening ? ' · 监听中' : '')],
-        ['运行时长', fmtDur(info.uptime)],
+        ['运行时长', info.running ? fmtDur(info.uptime) : '—'],
         ['进程数', String((info.pids || []).length)],
+        ['作者', 'TKexig'],
       ];
       $('ng-facts').innerHTML = facts
         .map(([k, v]) => `<div class="ng-fact"><div class="k">${esc(k)}</div><div class="v">${esc(String(v))}</div></div>`)
@@ -343,14 +343,14 @@
   /**
    * 保存一个开关。
    *
-   * 勾错了要能改回来 —— 失败时把 checkbox 恢复原状，
-   * 不能让界面显示的状态和实际存的不一致。
+   * 参数走 POST /settings 写 `__opt` / `__val`，再调 set_opt 动作。
+   * 面板侧的 save_settings 是**合并**语义，写这两个临时键不会
+   * 冲掉另一个开关的真实值。
    */
   async function saveOpt(input, key, label) {
     const want = input.checked;
     input.disabled = true;
     try {
-      // 动作接口没有请求体，数据得先写进设置
       await api('/settings', {
         method: 'POST',
         body: JSON.stringify({ values: { __opt: key, __val: want ? '1' : '0' } }),

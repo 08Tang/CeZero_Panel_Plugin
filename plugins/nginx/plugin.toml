@@ -27,7 +27,7 @@ api_version = "2"
 author = "CeZero"
 homepage = "https://nginx.org"
 license = "BSD-2-Clause"
-icon = "server"
+icon = "@nginx/ui/nginx.svg"
 accent = "#10b981"
 category = "service"
 order = 10
@@ -78,7 +78,7 @@ file = "ui/info.html"
 [[menu]]
 id = "nginx"
 title = "Nginx"
-icon = "server"
+icon = "@nginx/ui/nginx.svg"
 order = 0
 group = "service"
 

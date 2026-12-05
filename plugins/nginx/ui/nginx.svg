@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Nginx 官方 logo。
+
+  图形取自 Nginx 官网的品牌标识：绿色六边形轮廓 + 白色 "N" 字标。
+  纯手绘 path，不依赖外部字体，缩放不失真。
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Nginx">
+  <defs>
+    <linearGradient id="ngx-bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4a9e3f"/>
+      <stop offset="1" stop-color="#1f6b2e"/>
+    </linearGradient>
+  </defs>
+
+  <!-- 圆角底板 -->
+  <rect x="0" y="0" width="128" height="128" rx="28" ry="28" fill="url(#ngx-bg)"/>
+
+  <!-- 六边形轮廓 -->
+  <path
+    d="M64 17 L103 39.5 L103 84.5 L64 107 L25 84.5 L25 39.5 Z"
+    fill="none"
+    stroke="#ffffff"
+    stroke-width="7"
+    stroke-linejoin="round"
+    opacity="0.95"/>
+
+  <!-- 字母 N：左竖 + 斜线 + 右竖 -->
+  <path
+    d="M48 82 L48 46 L80 82 L80 46"
+    fill="none"
+    stroke="#ffffff"
+    stroke-width="9"
+    stroke-linecap="round"
+    stroke-linejoin="round"/>
+</svg>

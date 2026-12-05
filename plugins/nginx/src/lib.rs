@@ -1133,13 +1133,7 @@ fn info_json() -> String {
     let rt = runtime_dir().map(|p| p.to_string_lossy().into_owned());
     let conf = config_path().map(|p| p.to_string_lossy().into_owned());
     let exe = nginx_exe().map(|p| p.to_string_lossy().into_owned());
-    let uptime = STATE
-        .started_at
-        .lock()
-        .ok()
-        .and_then(|t| *t)
-        .map(|t| t.elapsed().as_secs())
-        .unwrap_or(0);
+    let uptime = nginx_uptime_secs(&pids);
     let version = nginx_version();
     let sites = sites::sites_summary();
     let auto_start = opt_on("auto_start");
@@ -1156,6 +1150,38 @@ fn info_json() -> String {
         conf_json = json_opt(&conf),
         exe_json = json_opt(&exe),
     )
+}
+
+/// Nginx 已运行秒数。
+///
+/// # 为什么不用插件的 started_at
+///
+/// 那个值只在插件初始化时设置。面板重启后插件会重新加载，
+/// `started_at` 变成 None，但 Nginx 进程其实还活着 —— 于是
+/// 「运行时长」会莫名其妙消失。
+///
+/// 这里改成看 `logs/nginx.pid` 的修改时间：这个文件由 nginx 在
+/// 启动时写入，mtime 就是它的启动时刻。面板重启多少次都不影响。
+/// 取不到再退回插件的记录值。
+fn nginx_uptime_secs(_pids: &[u32]) -> u64 {
+    if let Some(secs) = pid_file_uptime() {
+        return secs;
+    }
+    STATE
+        .started_at
+        .lock()
+        .ok()
+        .and_then(|t| *t)
+        .map(|t| t.elapsed().as_secs())
+        .unwrap_or(0)
+}
+
+/// 从 `logs/nginx.pid` 的 mtime 推算运行秒数。
+fn pid_file_uptime() -> Option<u64> {
+    let path = logs_dir()?.join("nginx.pid");
+    let meta = std::fs::metadata(&path).ok()?;
+    let mtime = meta.modified().ok()?;
+    mtime.elapsed().ok().map(|d| d.as_secs())
 }
 
 /// `nginx -v` 的版本号。
@@ -1319,6 +1345,34 @@ fn log_params_from_settings() -> (&'static str, usize) {
         .filter(|n| *n > 0 && *n <= 5000)
         .unwrap_or(500);
     (file, lines)
+}
+
+/// 保存一个布尔选项。
+///
+/// 走插件的 `set_setting`（宿主侧是**合并**写入，只动这一个键），
+/// 不会影响另一个开关。
+fn set_opt_impl(key: &str, on: bool) -> Outcome {
+    let name = match key {
+        "auto_start" => "auto_start",
+        "stop_with_panel" => "stop_with_panel",
+        _ => return Outcome::err(Code::InvalidArg, "未知的选项"),
+    };
+    if !set_setting(name, if on { "1" } else { "0" }) {
+        return Outcome::err(Code::Internal, "保存设置失败");
+    }
+    log(
+        "info",
+        &format!(
+            "{}已{}",
+            if name == "auto_start" {
+                "开机自动启动"
+            } else {
+                "随面板退出停止"
+            },
+            if on { "开启" } else { "关闭" }
+        ),
+    );
+    Outcome::ok_owned(format!("{{\"ok\":true,\"{name}\":{on}}}"))
 }
 
 /// 统一入口：执行一个动作。
@@ -1573,33 +1627,14 @@ fn dispatch_action(id: &str) -> Outcome {
         "sites_read_file" => sites::action_read_file(),
 
         // 保存一个开关（自动启动 / 随面板退出）。
-        // 参数走设置中转：`__opt` 是键名，`__val` 是 "1"/"0"。
+        //
+        // 参数走 `__opt` / `__val`：页面先 POST /settings 写入这两个键，
+        // 再调本动作。面板侧 save_settings 是合并语义，所以写这两个
+        // 临时键不会冲掉另一个开关的真实值。
         "set_opt" => {
             let key = get_setting("__opt").unwrap_or_default();
             let on = get_setting("__val").as_deref() == Some("1");
-            let name = match key.as_str() {
-                "auto_start" => "auto_start",
-                "stop_with_panel" => "stop_with_panel",
-                _ => {
-                    return Outcome::err(Code::InvalidArg, "未知的选项");
-                }
-            };
-            if !set_setting(name, if on { "1" } else { "0" }) {
-                return Outcome::err(Code::Internal, "保存设置失败");
-            }
-            log(
-                "info",
-                &format!(
-                    "{}已{}",
-                    if name == "auto_start" {
-                        "开机自动启动"
-                    } else {
-                        "随面板退出停止"
-                    },
-                    if on { "开启" } else { "关闭" }
-                ),
-            );
-            Outcome::ok_owned(format!("{{\"ok\":true,\"{name}\":{on}}}"))
+            set_opt_impl(&key, on)
         }
 
         other => {
@@ -1727,13 +1762,7 @@ unsafe extern "C" fn nginx_status() -> Status {
             message: Str::from_static("已停止"),
         };
     }
-    let uptime = STATE
-        .started_at
-        .lock()
-        .ok()
-        .and_then(|t| *t)
-        .map(|t| t.elapsed().as_secs())
-        .unwrap_or(0);
+    let uptime = nginx_uptime_secs(&pids);
     let pid = pids[0];
     let msg = if uptime > 0 {
         format!("运行中 · 端口 {port} · PID {pid} · 已运行 {}", fmt_duration(uptime))
