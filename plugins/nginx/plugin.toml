@@ -233,3 +233,9 @@ id = "sites_init"
 title = "初始化站点目录"
 kind = "custom"
 style = "neutral"
+
+[[actions]]
+id = "sites_read_file"
+title = "读取文件内容"
+kind = "custom"
+style = "neutral"

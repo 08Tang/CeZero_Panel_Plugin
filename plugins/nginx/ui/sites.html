@@ -85,6 +85,11 @@
     color: #c084fc;
     border: 1px solid rgba(168, 85, 247, .3);
   }
+  .ng-tag.php {
+    background: rgba(139, 92, 246, .13);
+    color: #a78bfa;
+    border: 1px solid rgba(139, 92, 246, .3);
+  }
 
   .ng-item-acts {
     display: flex;
@@ -235,6 +240,49 @@
     gap: 13px;
   }
 
+  /* 输入框 + 右侧小按钮 */
+  .ng-input-btn {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+  }
+  .ng-input-btn > input {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .ng-input-btn > .btn {
+    flex: 0 0 auto;
+    height: 34px;
+    padding: 0 12px;
+  }
+  /* 目录选择按钮：只放一个省略号，方形更紧凑 */
+  .ng-input-btn > #f-root-pick {
+    width: 34px;
+    padding: 0;
+    font-size: 15px;
+    line-height: 1;
+  }
+
+  /* PHP 开启时给首页输入框加个提示徽标 */
+  .ng-index-badge {
+    flex: 0 0 auto;
+    align-items: center;
+    height: 22px;
+    padding: 0 9px;
+    border-radius: var(--radius-pill);
+    background: rgba(168, 85, 247, .14);
+    color: #c084fc;
+    border: 1px solid rgba(168, 85, 247, .32);
+    font-size: 10.5px;
+    font-family: var(--font-mono);
+  }
+
+  /* 证书/私钥的文本框稍矮一些，两栏并排时不至于太高 */
+  .ng-pane[data-pane="ssl"] .ng-field textarea {
+    min-height: 96px;
+  }
+
   /* 开关行 */
   .ng-switch-row {
     display: flex;
@@ -376,7 +424,8 @@
       const tags = [
         s.enabled ? '<span class="ng-tag on">启用</span>' : '<span class="ng-tag off">停用</span>',
         s.ssl ? '<span class="ng-tag ssl">HTTPS</span>' : '',
-        s.proxy_pass ? '<span class="ng-tag proxy">反代</span>' : '',
+        s.php ? '<span class="ng-tag php">PHP</span>' : '',
+        s.proxy_enabled && s.proxy_pass ? '<span class="ng-tag proxy">反代</span>' : '',
       ].join('');
 
       el.innerHTML = `
@@ -442,10 +491,13 @@
   function openEditor(site) {
     editing = site || null;
     const s = site || {
-      id: '', name: '', enabled: true, domains: [], port: 80, ssl: false,
-      root: '', index: ['index.html', 'index.htm'], rewrite: '', gzip: true,
+      id: '', name: '', enabled: true, domains: [], port: 80,
+      ssl: false, ssl_port: 443,
+      root: '', php: false, php_port: 9000,
+      index: ['index.html', 'index.htm'], rewrite: '', gzip: true,
       expires_days: 30, client_max_body_size: '50m', force_https: false,
-      proxy_pass: '', proxy_headers: true, access_log: '', error_log: '',
+      proxy_enabled: false, proxy_path: '', proxy_pass: '',
+      proxy_headers: true, access_log: '', error_log: '',
       ssl_cert: '', ssl_key: '', remark: '',
     };
 
@@ -497,15 +549,46 @@
                 <input type="number" id="f-port" value="${s.port}" min="1" max="65535">
               </div>
               <div class="ng-field">
-                <label>站点根目录 <span class="req">*</span></label>
-                <input type="text" id="f-root" value="${esc(s.root)}" placeholder="C:\\www\\example">
+                <label>站点根目录</label>
+                <div class="ng-input-btn">
+                  <input type="text" id="f-root" value="${esc(s.root)}"
+                         placeholder="留空 = www/${esc(s.id || '站点标识')}">
+                  <button class="btn ghost sm" id="f-root-pick" title="选择目录">…</button>
+                </div>
+                <div class="hint">留空则自动用 nginx.exe 同级 www 目录下的站点名文件夹</div>
+              </div>
+            </div>
+
+            <!-- PHP -->
+            <div class="ng-switch-row">
+              <span class="txt">
+                启用 PHP
+                <span class="sub">开启后首页文件会自动在最前面加上 index.php</span>
+              </span>
+              <label class="ng-switch">
+                <input type="checkbox" id="f-php" ${s.php ? 'checked' : ''}>
+                <span class="track"></span>
+              </label>
+            </div>
+
+            <div id="ng-php-box" style="display:${s.php ? 'flex' : 'none'};flex-direction:column;gap:13px">
+              <div class="ng-field">
+                <label>PHP-FPM 端口</label>
+                <input type="number" id="f-php-port" value="${s.php_port}" min="1" max="65535"
+                       placeholder="9000">
+                <div class="hint">PHP-FPM 监听的本地端口，默认 9000</div>
               </div>
             </div>
 
             <div class="ng-field">
               <label>首页文件</label>
-              <input type="text" id="f-index" value="${esc((s.index || []).join(' '))}"
-                     placeholder="index.html index.htm">
+              <div class="ng-input-btn">
+                <input type="text" id="f-index" value="${esc((s.index || []).join(' '))}"
+                       placeholder="index.html index.htm">
+                <span class="ng-index-badge" id="f-index-badge"
+                      style="display:${s.php ? 'inline-flex' : 'none'}">index.php</span>
+              </div>
+              <div class="hint">多个用空格分隔，按顺序查找</div>
             </div>
 
             <div class="ng-field">
@@ -519,7 +602,7 @@
             <div class="ng-switch-row">
               <span class="txt">
                 启用 HTTPS
-                <span class="sub">监听 443 端口，需要证书</span>
+                <span class="sub">需要证书和私钥，默认监听 443</span>
               </span>
               <label class="ng-switch">
                 <input type="checkbox" id="f-ssl" ${s.ssl ? 'checked' : ''}>
@@ -528,28 +611,36 @@
             </div>
 
             <div id="ng-ssl-box" style="display:${s.ssl ? 'flex' : 'none'};flex-direction:column;gap:13px">
+              <div class="ng-field">
+                <label>HTTPS 端口</label>
+                <input type="number" id="f-ssl-port" value="${s.ssl_port}" min="1" max="65535"
+                       placeholder="443">
+                <div class="hint">默认 443，改端口后访问地址要带端口号</div>
+              </div>
+
+              <!-- 证书 / 私钥左右并排，各占一半 -->
               <div class="ng-row2">
                 <div class="ng-field">
-                  <label>证书文件路径</label>
-                  <input type="text" id="f-cert" value="${esc(s.ssl_cert)}"
-                         placeholder="cert/example.com/fullchain.pem">
+                  <label>证书（PEM）</label>
+                  <div class="ng-input-btn">
+                    <input type="text" id="f-cert-name" value="" readonly
+                           placeholder="未选择">
+                    <button class="btn ghost sm" id="f-cert-pick" title="选择证书文件">选择</button>
+                  </div>
+                  <textarea id="f-cert-pem" placeholder="-----BEGIN CERTIFICATE-----&#10;...&#10;-----END CERTIFICATE-----"></textarea>
+                  <div class="hint" id="f-cert-hint">自动保存到 cert/${esc(s.id || '站点标识')}.pem</div>
                 </div>
+
                 <div class="ng-field">
-                  <label>私钥文件路径</label>
-                  <input type="text" id="f-key" value="${esc(s.ssl_key)}"
-                         placeholder="cert/example.com/privkey.pem">
+                  <label>私钥（KEY）</label>
+                  <div class="ng-input-btn">
+                    <input type="text" id="f-key-name" value="" readonly
+                           placeholder="未选择">
+                    <button class="btn ghost sm" id="f-key-pick" title="选择私钥文件">选择</button>
+                  </div>
+                  <textarea id="f-key-pem" placeholder="-----BEGIN PRIVATE KEY-----&#10;...&#10;-----END PRIVATE KEY-----"></textarea>
+                  <div class="hint" id="f-key-hint">自动保存到 cert/${esc(s.id || '站点标识')}.key</div>
                 </div>
-              </div>
-
-              <div class="ng-field">
-                <label>或粘贴证书内容</label>
-                <textarea id="f-cert-pem" placeholder="-----BEGIN CERTIFICATE-----&#10;...&#10;-----END CERTIFICATE-----"></textarea>
-                <div class="hint">粘贴后保存会自动写入 runtime/conf/cert/&lt;站点&gt;/fullchain.pem</div>
-              </div>
-
-              <div class="ng-field">
-                <label>或粘贴私钥内容</label>
-                <textarea id="f-key-pem" placeholder="-----BEGIN PRIVATE KEY-----&#10;...&#10;-----END PRIVATE KEY-----"></textarea>
               </div>
 
               <div class="ng-switch-row">
@@ -567,22 +658,43 @@
 
           <!-- 反向代理 -->
           <div class="ng-pane" data-pane="proxy">
-            <div class="ng-field">
-              <label>代理目标</label>
-              <input type="text" id="f-proxy" value="${esc(s.proxy_pass)}"
-                     placeholder="http://127.0.0.1:3000">
-              <div class="hint">留空 = 纯静态站点；填了之后所有请求转发到该地址</div>
-            </div>
-
             <div class="ng-switch-row">
               <span class="txt">
-                转发真实 IP 头
-                <span class="sub">X-Real-IP / X-Forwarded-For / X-Forwarded-Proto</span>
+                启用反向代理
+                <span class="sub">关闭时下面的字段不用填</span>
               </span>
               <label class="ng-switch">
-                <input type="checkbox" id="f-proxy-h" ${s.proxy_headers ? 'checked' : ''}>
+                <input type="checkbox" id="f-proxy-on" ${s.proxy_enabled ? 'checked' : ''}>
                 <span class="track"></span>
               </label>
+            </div>
+
+            <div id="ng-proxy-box" style="display:${s.proxy_enabled ? 'flex' : 'none'};flex-direction:column;gap:13px">
+              <div class="ng-row2">
+                <div class="ng-field">
+                  <label>代理路径 <span class="req">*</span></label>
+                  <input type="text" id="f-proxy-path" value="${esc(s.proxy_path)}"
+                         placeholder="/">
+                  <div class="hint">默认 /（整站），也可填 /api 只代理该前缀</div>
+                </div>
+                <div class="ng-field">
+                  <label>代理目标 <span class="req">*</span></label>
+                  <input type="text" id="f-proxy" value="${esc(s.proxy_pass)}"
+                         placeholder="http://127.0.0.1:3000">
+                  <div class="hint">必填，如 http://127.0.0.1:3000</div>
+                </div>
+              </div>
+
+              <div class="ng-switch-row">
+                <span class="txt">
+                  转发真实 IP 头
+                  <span class="sub">X-Real-IP / X-Forwarded-For / X-Forwarded-Proto</span>
+                </span>
+                <label class="ng-switch">
+                  <input type="checkbox" id="f-proxy-h" ${s.proxy_headers ? 'checked' : ''}>
+                  <span class="track"></span>
+                </label>
+              </div>
             </div>
           </div>
 
@@ -664,10 +776,49 @@
     const rw = mask.querySelector('#f-rewrite');
     rw.value = s.rewrite || '';
 
-    // SSL 开关联动
+    // —— 开关联动 ——
+
+    // HTTPS：展开/收起证书区
     mask.querySelector('#f-ssl').onchange = (e) => {
       mask.querySelector('#ng-ssl-box').style.display = e.target.checked ? 'flex' : 'none';
     };
+
+    // PHP：展开端口输入，并在首页框旁边亮出 index.php 徽标
+    mask.querySelector('#f-php').onchange = (e) => {
+      const on = e.target.checked;
+      mask.querySelector('#ng-php-box').style.display = on ? 'flex' : 'none';
+      const badge = mask.querySelector('#f-index-badge');
+      if (badge) badge.style.display = on ? 'inline-flex' : 'none';
+    };
+
+    // 反向代理：关闭时整块隐藏，也不校验
+    mask.querySelector('#f-proxy-on').onchange = (e) => {
+      mask.querySelector('#ng-proxy-box').style.display = e.target.checked ? 'flex' : 'none';
+    };
+
+    // —— 选择目录 ——
+
+    mask.querySelector('#f-root-pick').onclick = async () => {
+      const cur = mask.querySelector('#f-root');
+      const btn = mask.querySelector('#f-root-pick');
+      btn.disabled = true;
+      try {
+        const path = await window.pickPath({
+          kind: 'dir',
+          title: '选择站点根目录',
+        });
+        if (path) cur.value = path;
+      } catch (_) {
+        toast('打开目录选择器失败', 'err');
+      } finally {
+        btn.disabled = false;
+      }
+    };
+
+    // —— 证书上传 ——
+
+    bindCertPicker('f-cert-pick', 'f-cert-pem', 'f-cert-name', '证书');
+    bindCertPicker('f-key-pick', 'f-key-pem', 'f-key-name', '私钥');
 
     mask.querySelector('#ng-x').onclick = closeEditor;
     mask.querySelector('#ng-cancel').onclick = closeEditor;
@@ -679,6 +830,46 @@
 
     // 新建时自动把焦点给标识输入框
     if (!site) setTimeout(() => mask.querySelector('#f-id').focus(), 50);
+  }
+
+  /**
+   * 绑定一个「选择文件 → 读取内容 → 填进 textarea」的按钮。
+   *
+   * 用户选完文件后调 `sites_read_file` 把内容读回来，填到对应的
+   * 文本框里。这样既能直接粘贴，也能点按钮选，两条路都通。
+   */
+  function bindCertPicker(btnId, textareaId, nameId, label) {
+    const btn = mask.querySelector('#' + btnId);
+    if (!btn) return;
+    btn.onclick = async () => {
+      btn.disabled = true;
+      btn.textContent = '…';
+      try {
+        const path = await window.pickPath({
+          kind: 'file',
+          title: `选择${label}文件`,
+          filter: 'pem,key,crt,cer,txt',
+        });
+        if (!path) return;
+
+        const r = await act('sites_read_file', { __path: path });
+        const d = r.data || {};
+        if (!d.ok) {
+          toast(d.error || `读取${label}失败`, 'err');
+          return;
+        }
+
+        mask.querySelector('#' + textareaId).value = d.content || '';
+        const nameBox = mask.querySelector('#' + nameId);
+        if (nameBox) nameBox.value = d.name || path;
+        toast(`${label}已读取`, 'ok');
+      } catch (e) {
+        toast(`选择${label}失败`, 'err');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '选择';
+      }
+    };
   }
 
   async function save(isEdit) {
@@ -695,8 +886,30 @@
     if (!id) { toast('请填写站点标识', 'warn'); return; }
     const domains = g('f-domains').split(/\s+/).filter(Boolean);
     if (!domains.length) { toast('请至少填一个域名', 'warn'); return; }
-    const rootDir = g('f-root');
-    if (!rootDir) { toast('请填写站点根目录', 'warn'); return; }
+
+    // 根目录允许留空（后端会用默认 www/<站点>），这里不再拦
+
+    // 反代开关打开时，路径和目标都必须填
+    const proxyOn = gc('f-proxy-on');
+    const proxyPath = g('f-proxy-path');
+    const proxyPass = g('f-proxy');
+    if (proxyOn && !proxyPass) {
+      toast('已开启反向代理，请填写代理目标地址', 'warn');
+      // 直接把用户带到出错的字段上
+      [...mask.querySelectorAll('.ng-tab')].find((t) => t.dataset.tab === 'proxy')?.click();
+      mask.querySelector('#f-proxy').focus();
+      return;
+    }
+
+    const certPem = g('f-cert-pem');
+    const keyPem = g('f-key-pem');
+    const sslOn = gc('f-ssl');
+
+    // 开了 HTTPS 但两个框都没内容：可能已经有旧证书，让后端判断
+    if (sslOn && ((certPem && !keyPem) || (!certPem && keyPem))) {
+      toast('证书和私钥要一起提供', 'warn');
+      return;
+    }
 
     const payload = {
       id,
@@ -704,31 +917,39 @@
       enabled: isEdit ? isEdit.enabled : true,
       domains,
       port: Number(g('f-port')) || 80,
-      ssl: gc('f-ssl'),
-      root: rootDir,
+      ssl: sslOn,
+      ssl_port: Number(g('f-ssl-port')) || 443,
+      root: g('f-root'),
+      php: gc('f-php'),
+      php_port: Number(g('f-php-port')) || 9000,
       index: g('f-index').split(/\s+/).filter(Boolean),
       rewrite: g('f-rewrite'),
       gzip: gc('f-gzip'),
       expires_days: Number(g('f-expires')) || 0,
       client_max_body_size: g('f-cmbs'),
       force_https: gc('f-force'),
-      proxy_pass: g('f-proxy'),
+      proxy_enabled: proxyOn,
+      proxy_path: proxyPath,
+      // 开关关掉时把目标也清掉，避免配置里残留
+      proxy_pass: proxyOn ? proxyPass : '',
       proxy_headers: gc('f-proxy-h'),
       access_log: g('f-access'),
       // 错误日志没有暴露输入框，交给后端用默认路径
       error_log: '',
-      ssl_cert: g('f-cert'),
-      ssl_key: g('f-key'),
+      // 证书路径不暴露给用户，后端固定用 cert/<站点>.pem
+      ssl_cert: '',
+      ssl_key: '',
       remark: g('f-remark'),
     };
 
     // 上传的证书内容：先暂存，再随站点保存一起写
-    const certPem = g('f-cert-pem');
-    const keyPem = g('f-key-pem');
-    if (payload.ssl && certPem && keyPem) {
-      await act('sites_cert', { __site_id: id, __cert: certPem, __key: keyPem });
-      payload.ssl_cert = '';
-      payload.ssl_key = '';
+    if (sslOn && certPem && keyPem) {
+      const cr = await act('sites_cert', { __site_id: id, __cert: certPem, __key: keyPem });
+      const cd = cr.data || {};
+      if (!cd.ok) {
+        toast(cd.error || '证书写入失败', 'err');
+        return;
+      }
     }
 
     const btn = mask.querySelector('#ng-save');

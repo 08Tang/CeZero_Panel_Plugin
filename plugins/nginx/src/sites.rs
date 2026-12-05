@@ -52,10 +52,16 @@ pub struct Site {
     pub domains: Vec<String>,
     /// 监听端口
     pub port: u16,
-    /// 是否同时监听 443
+    /// 是否同时监听 HTTPS
     pub ssl: bool,
-    /// 站点根目录
+    /// HTTPS 端口（默认 443）
+    pub ssl_port: u16,
+    /// 站点根目录（空 = 默认 `<exe 目录>/www/<站点>`）
     pub root: String,
+    /// 是否启用 PHP
+    pub php: bool,
+    /// PHP-FPM 端口（默认 9000）
+    pub php_port: u16,
     /// 首页文件顺序
     pub index: Vec<String>,
     /// 伪静态规则名（空 = 不启用）
@@ -68,6 +74,10 @@ pub struct Site {
     pub client_max_body_size: String,
     /// 强制 HTTPS
     pub force_https: bool,
+    /// 是否启用反向代理
+    pub proxy_enabled: bool,
+    /// 反代匹配路径（默认 `/`）
+    pub proxy_path: String,
     /// 反代目标（空 = 纯静态站）
     pub proxy_pass: String,
     /// 反代时是否转发真实 IP 头
@@ -126,7 +136,18 @@ impl Site {
                 .unwrap_or(80)
                 .clamp(1, 65535) as u16,
             ssl: obj.get("ssl").and_then(|v| v.as_bool()).unwrap_or(false),
+            ssl_port: obj
+                .get("ssl_port")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(443)
+                .clamp(1, 65535) as u16,
             root: obj.get("root").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            php: obj.get("php").and_then(|v| v.as_bool()).unwrap_or(false),
+            php_port: obj
+                .get("php_port")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(9000)
+                .clamp(1, 65535) as u16,
             index: obj
                 .get("index")
                 .and_then(|v| v.as_array())
@@ -150,6 +171,15 @@ impl Site {
                 .unwrap_or("50m")
                 .to_string(),
             force_https: obj.get("force_https").and_then(|v| v.as_bool()).unwrap_or(false),
+            proxy_enabled: obj
+                .get("proxy_enabled")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+            proxy_path: obj
+                .get("proxy_path")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
             proxy_pass: obj.get("proxy_pass").and_then(|v| v.as_str()).unwrap_or("").to_string(),
             proxy_headers: obj
                 .get("proxy_headers")
@@ -192,13 +222,18 @@ impl Site {
                 "\"domains\":[{domains}],",
                 "\"port\":{port},",
                 "\"ssl\":{ssl},",
+                "\"ssl_port\":{ssl_port},",
                 "\"root\":\"{root}\",",
+                "\"php\":{php},",
+                "\"php_port\":{php_port},",
                 "\"index\":[{index}],",
                 "\"rewrite\":\"{rewrite}\",",
                 "\"gzip\":{gzip},",
                 "\"expires_days\":{expires},",
                 "\"client_max_body_size\":\"{cmbs}\",",
                 "\"force_https\":{force_https},",
+                "\"proxy_enabled\":{proxy_enabled},",
+                "\"proxy_path\":\"{proxy_path}\",",
                 "\"proxy_pass\":\"{proxy}\",",
                 "\"proxy_headers\":{proxy_headers},",
                 "\"access_log\":\"{access_log}\",",
@@ -215,13 +250,18 @@ impl Site {
             domains = domains,
             port = self.port,
             ssl = self.ssl,
+            ssl_port = self.ssl_port,
             root = json_escape(&self.root),
+            php = self.php,
+            php_port = self.php_port,
             index = index,
             rewrite = json_escape(&self.rewrite),
             gzip = self.gzip,
             expires = self.expires_days,
             cmbs = json_escape(&self.client_max_body_size),
             force_https = self.force_https,
+            proxy_enabled = self.proxy_enabled,
+            proxy_path = json_escape(&self.proxy_path),
             proxy = json_escape(&self.proxy_pass),
             proxy_headers = self.proxy_headers,
             access_log = json_escape(&self.access_log),
@@ -246,6 +286,94 @@ impl Site {
             &self.name
         }
     }
+
+    /// 实际生效的站点根目录。
+    ///
+    /// 没填就用默认值：`<runtime>/www/<站点标识>`，也就是 nginx.exe
+    /// 同级的 `www` 目录。这样新建站点不用先建目录就能跑起来。
+    pub fn effective_root(&self) -> String {
+        if self.root.trim().is_empty() {
+            default_site_root(&self.id)
+        } else {
+            self.root.trim().to_string()
+        }
+    }
+
+    /// 实际生效的首页顺序。
+    ///
+    /// 开了 PHP 就把 `index.php` 插到最前面 —— 否则 Nginx 会先命中
+    /// `index.html`，PHP 根本没机会执行。
+    pub fn effective_index(&self) -> Vec<String> {
+        let mut list = self.index.clone();
+        if self.php {
+            list.retain(|x| !x.eq_ignore_ascii_case("index.php"));
+            list.insert(0, "index.php".to_string());
+        }
+        list
+    }
+
+    /// 实际生效的反代路径（空 = `/`）。
+    pub fn effective_proxy_path(&self) -> String {
+        let p = self.proxy_path.trim();
+        if p.is_empty() {
+            "/".to_string()
+        } else if p.starts_with('/') {
+            p.to_string()
+        } else {
+            // 用户可能只填了 `api`，补上前导斜杠
+            format!("/{p}")
+        }
+    }
+
+    /// 反代是否真正生效：开关打开**且**填了目标地址。
+    pub fn proxy_active(&self) -> bool {
+        self.proxy_enabled && !self.proxy_pass.trim().is_empty()
+    }
+
+    /// 默认证书路径（相对 `runtime/conf`）：`cert/<站点>.pem`。
+    pub fn default_cert_path(&self) -> String {
+        format!("cert/{}.pem", self.id)
+    }
+
+    /// 默认私钥路径（相对 `runtime/conf`）：`cert/<站点>.key`。
+    pub fn default_key_path(&self) -> String {
+        format!("cert/{}.key", self.id)
+    }
+
+    /// 实际生效的证书路径。
+    pub fn effective_cert(&self) -> String {
+        if self.ssl_cert.trim().is_empty() {
+            self.default_cert_path()
+        } else {
+            self.ssl_cert.trim().to_string()
+        }
+    }
+
+    /// 实际生效的私钥路径。
+    pub fn effective_key(&self) -> String {
+        if self.ssl_key.trim().is_empty() {
+            self.default_key_path()
+        } else {
+            self.ssl_key.trim().to_string()
+        }
+    }
+}
+
+/// 站点默认根目录：`<runtime>/www/<站点标识>`。
+pub fn default_site_root(id: &str) -> String {
+    match runtime_dir() {
+        Some(rt) => rt
+            .join("www")
+            .join(id)
+            .to_string_lossy()
+            .replace('\\', "/"),
+        None => format!("www/{id}"),
+    }
+}
+
+/// `runtime/www` 目录（站点默认根目录的父目录）。
+pub fn www_dir() -> Option<PathBuf> {
+    Some(runtime_dir()?.join("www"))
 }
 
 /* ============================ 路径 ============================ */
@@ -282,7 +410,7 @@ fn site_meta_path(id: &str) -> Option<PathBuf> {
 
 /// 确保站点相关目录存在。
 pub fn ensure_dirs() -> Result<(), String> {
-    for dir in [vhost_dir(), cert_dir(), rewrite_dir()] {
+    for dir in [vhost_dir(), cert_dir(), rewrite_dir(), www_dir()] {
         let Some(d) = dir else {
             return Err("无法确定运行时目录".into());
         };
@@ -396,10 +524,20 @@ pub fn save_site(site: &Site) -> Result<(), String> {
     for d in &site.domains {
         validate_domain(d)?;
     }
-    if site.root.trim().is_empty() {
-        return Err("站点根目录不能为空".into());
-    }
     ensure_dirs()?;
+
+    // 根目录没填：自动用默认位置并建好，省得用户先去建目录
+    if site.root.trim().is_empty() {
+        let dir = PathBuf::from(site.effective_root());
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            return Err(format!("创建站点根目录 {} 失败: {e}", dir.display()));
+        }
+    }
+
+    // 反代开关打开但没填目标：这是配置错误，早点报出来
+    if site.proxy_enabled && site.proxy_pass.trim().is_empty() {
+        return Err("已开启反向代理，必须填写代理目标地址".into());
+    }
 
     // 1. 生成并写入 conf
     let conf = render_conf(site);
@@ -455,9 +593,15 @@ pub fn delete_site(id: &str) -> Result<(), String> {
     if let Some(p) = rewrite_dir().map(|d| d.join(format!("{id}.conf"))) {
         let _ = std::fs::remove_file(p);
     }
-    if let Some(p) = cert_dir().map(|d| d.join(id)) {
-        if p.is_dir() {
-            let _ = std::fs::remove_dir_all(p);
+    // 证书是平铺的 `<id>.pem` / `<id>.key`
+    if let Some(base) = cert_dir() {
+        for ext in ["pem", "key"] {
+            let _ = std::fs::remove_file(base.join(format!("{id}.{ext}")));
+        }
+        // 兼容旧版的 `cert/<id>/` 目录结构
+        let legacy = base.join(id);
+        if legacy.is_dir() {
+            let _ = std::fs::remove_dir_all(legacy);
         }
     }
 
@@ -482,6 +626,9 @@ pub fn toggle_site(id: &str, enabled: bool) -> Result<(), String> {
 
 /// 写入证书文件，返回相对 `runtime/conf` 的路径。
 ///
+/// 落盘位置是 `runtime/conf/cert/<站点>.pem` 和 `<站点>.key`，
+/// 与 `Site::default_cert_path` / `default_key_path` 保持一致。
+///
 /// 用相对路径的好处：整个 runtime 目录搬走也能用，不会因为
 /// 盘符或父目录变化失效。
 pub fn write_cert(id: &str, cert_pem: &str, key_pem: &str) -> Result<(String, String), String> {
@@ -497,11 +644,10 @@ pub fn write_cert(id: &str, cert_pem: &str, key_pem: &str) -> Result<(String, St
     }
 
     let base = cert_dir().ok_or("无法确定证书目录")?;
-    let dir = base.join(id);
-    std::fs::create_dir_all(&dir).map_err(|e| format!("创建证书目录失败: {e}"))?;
+    std::fs::create_dir_all(&base).map_err(|e| format!("创建证书目录失败: {e}"))?;
 
-    let cert_path = dir.join("fullchain.pem");
-    let key_path = dir.join("privkey.pem");
+    let cert_path = base.join(format!("{id}.pem"));
+    let key_path = base.join(format!("{id}.key"));
     std::fs::write(&cert_path, cert_pem.as_bytes()).map_err(|e| format!("写入证书失败: {e}"))?;
     std::fs::write(&key_path, key_pem.as_bytes()).map_err(|e| format!("写入私钥失败: {e}"))?;
 
@@ -513,10 +659,7 @@ pub fn write_cert(id: &str, cert_pem: &str, key_pem: &str) -> Result<(String, St
     }
 
     log("info", &format!("站点 {id} 证书已写入"));
-    Ok((
-        format!("cert/{id}/fullchain.pem"),
-        format!("cert/{id}/privkey.pem"),
-    ))
+    Ok((format!("cert/{id}.pem"), format!("cert/{id}.key")))
 }
 
 /* ============================ conf 生成 ============================ */
@@ -543,7 +686,7 @@ pub fn render_conf(site: &Site) -> String {
     // —— 监听 ——
     out.push_str(&format!("    listen {};\n", site.port));
     if site.ssl {
-        out.push_str(&format!("    listen {} ssl;\n", 443));
+        out.push_str(&format!("    listen {} ssl;\n", site.ssl_port));
         out.push_str("    http2 on;\n");
     }
 
@@ -557,9 +700,11 @@ pub fn render_conf(site: &Site) -> String {
     out.push_str(&format!("    server_name {domains};\n"));
 
     // —— 根目录 / 首页 ——
-    out.push_str(&format!("    root {};\n", site.root.replace('\\', "/")));
-    if !site.index.is_empty() {
-        out.push_str(&format!("    index {};\n", site.index.join(" ")));
+    let root = site.effective_root();
+    out.push_str(&format!("    root {};\n", root.replace('\\', "/")));
+    let index = site.effective_index();
+    if !index.is_empty() {
+        out.push_str(&format!("    index {};\n", index.join(" ")));
     }
 
     // —— 上传体积 ——
@@ -574,8 +719,8 @@ pub fn render_conf(site: &Site) -> String {
     if site.ssl {
         out.push('\n');
         out.push_str("    # SSL\n");
-        let cert = normalize_conf_path(&site.ssl_cert);
-        let key = normalize_conf_path(&site.ssl_key);
+        let cert = normalize_conf_path(&site.effective_cert());
+        let key = normalize_conf_path(&site.effective_key());
         out.push_str(&format!("    ssl_certificate     {cert};\n"));
         out.push_str(&format!("    ssl_certificate_key {key};\n"));
         out.push_str("    ssl_protocols TLSv1.2 TLSv1.3;\n");
@@ -628,10 +773,14 @@ pub fn render_conf(site: &Site) -> String {
 
     // —— 主 location：反代 or 静态 ——
     out.push('\n');
-    if !site.proxy_pass.trim().is_empty() {
+    if site.proxy_active() {
+        let path = site.effective_proxy_path();
+        let target = site.proxy_pass.trim();
+        // 目标地址末尾的斜杠要保留，否则 `location /api/` + `proxy_pass
+        // http://host` 会把 `/api/` 前缀丢掉。
         out.push_str("    # 反向代理\n");
-        out.push_str("    location / {\n");
-        out.push_str(&format!("        proxy_pass {};\n", site.proxy_pass.trim()));
+        out.push_str(&format!("    location {path} {{\n"));
+        out.push_str(&format!("        proxy_pass {target};\n"));
         if site.proxy_headers {
             out.push_str("        proxy_set_header Host $host;\n");
             out.push_str("        proxy_set_header X-Real-IP $remote_addr;\n");
@@ -644,9 +793,39 @@ pub fn render_conf(site: &Site) -> String {
         out.push_str("        proxy_set_header Upgrade $http_upgrade;\n");
         out.push_str("        proxy_set_header Connection \"upgrade\";\n");
         out.push_str("    }\n");
-    } else {
+    }
+
+    // —— PHP ——
+    //
+    // 只处理 `.php` 请求，其它静态文件仍由下面的 `location /` 处理。
+    // `try_files $uri =404` 很关键：不然 Nginx 会把不存在的 .php 交给
+    // PHP-FPM，后者按 `fix_pathinfo` 的配置可能执行任意脚本。
+    if site.php {
+        out.push('\n');
+        out.push_str(&format!(
+            "    # PHP（PHP-FPM 127.0.0.1:{}）\n",
+            site.php_port
+        ));
+        out.push_str("    location ~ [^/]\\.php(/|$) {\n");
+        out.push_str("        try_files $uri =404;\n");
+        out.push_str("        fastcgi_pass 127.0.0.1:");
+        out.push_str(&site.php_port.to_string());
+        out.push_str(";\n");
+        out.push_str("        fastcgi_index index.php;\n");
+        out.push_str("        include fastcgi_params;\n");
+        out.push_str("        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;\n");
+        out.push_str("        fastcgi_param PATH_INFO $fastcgi_path_info;\n");
+        out.push_str("    }\n");
+    }
+
+    // —— 静态 ——
+    //
+    // 反代只占了一部分路径时，剩下的还得走静态文件。
+    if !site.proxy_active() || site.effective_proxy_path() != "/" {
         out.push_str("    location / {\n");
-        out.push_str("        try_files $uri $uri/ /index.html;\n");
+        // 开了 PHP 时回落到 index.php，否则 index.html
+        let fallback = if site.php { "/index.php" } else { "/index.html" };
+        out.push_str(&format!("        try_files $uri $uri/ {fallback};\n"));
         out.push_str("    }\n");
     }
 
@@ -992,8 +1171,8 @@ pub fn action_save() -> Outcome {
         site.created_at = crate::now_unix_string();
     }
 
-    // 没填证书路径但站点开了 SSL：自动用上传的证书
-    if site.ssl && site.ssl_cert.trim().is_empty() {
+    // 开了 SSL：如果这次带了证书内容就落盘，否则沿用已有文件
+    if site.ssl {
         if let Some(pair) = crate::take_pending_cert(&site.id) {
             match write_cert(&site.id, &pair.0, &pair.1) {
                 Ok((c, k)) => {
@@ -1008,9 +1187,27 @@ pub fn action_save() -> Outcome {
                 }
             }
         } else {
-            return Outcome::ok_owned(
-                "{\"ok\":false,\"error\":\"开启了 HTTPS 但没有证书，请上传证书\"}".into(),
-            );
+            // 没带新证书：用默认路径。文件存在就直接用，
+            // 不存在才报错（用户可能手动了证书路径）
+            let cert = site.effective_cert();
+            let key = site.effective_key();
+            let base = cert_dir().ok_or("无法确定证书目录");
+            let exists = match base {
+                Ok(b) => {
+                    b.join(format!("{}.pem", site.id)).is_file()
+                        && b.join(format!("{}.key", site.id)).is_file()
+                }
+                Err(_) => false,
+            };
+            let custom = !site.ssl_cert.trim().is_empty();
+            if !exists && !custom {
+                return Outcome::ok_owned(format!(
+                    "{{\"ok\":false,\"error\":\"{}\"}}",
+                    json_escape("开启了 HTTPS 但没有证书，请上传证书文件")
+                ));
+            }
+            site.ssl_cert = cert;
+            site.ssl_key = key;
         }
     }
 
@@ -1130,6 +1327,58 @@ pub fn action_cert() -> Outcome {
     ))
 }
 
+/// `sites_read_file`：读取一个文本文件的内容（用于证书上传后回填）。
+///
+/// 参数走设置 `__path`。只读文本，且有大小上限 —— 证书最多几百 KB，
+/// 超过 1MB 基本可以确定选错文件了。
+pub fn action_read_file() -> Outcome {
+    let Some(path) = crate::get_setting("__path") else {
+        return Outcome::ok_owned("{\"ok\":false,\"error\":\"缺少文件路径\"}".into());
+    };
+    let path = path.trim();
+    if path.is_empty() {
+        return Outcome::ok_owned("{\"ok\":false,\"error\":\"缺少文件路径\"}".into());
+    }
+
+    let p = PathBuf::from(path);
+    let meta = match std::fs::metadata(&p) {
+        Ok(m) => m,
+        Err(e) => {
+            return Outcome::ok_owned(format!(
+                "{{\"ok\":false,\"error\":\"{}\"}}",
+                json_escape(&format!("无法读取文件: {e}"))
+            ))
+        }
+    };
+    if !meta.is_file() {
+        return Outcome::ok_owned("{\"ok\":false,\"error\":\"不是一个文件\"}".into());
+    }
+    const MAX: u64 = 1024 * 1024;
+    if meta.len() > MAX {
+        return Outcome::ok_owned(format!(
+            "{{\"ok\":false,\"error\":\"{}\"}}",
+            json_escape("文件超过 1MB，看起来不是证书文件")
+        ));
+    }
+
+    match std::fs::read_to_string(&p) {
+        Ok(text) => Outcome::ok_owned(format!(
+            "{{\"ok\":true,\"content\":\"{}\",\"name\":\"{}\"}}",
+            json_escape(&text),
+            json_escape(
+                p.file_name()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+                    .as_str()
+            )
+        )),
+        Err(e) => Outcome::ok_owned(format!(
+            "{{\"ok\":false,\"error\":\"{}\"}}",
+            json_escape(&format!("读取失败（可能不是文本文件）: {e}"))
+        )),
+    }
+}
+
 /// `sites_init`：初始化目录结构 + 主配置 include。
 pub fn action_init() -> Outcome {
     if let Err(e) = ensure_dirs() {
@@ -1191,13 +1440,18 @@ mod tests {
             domains: vec!["example.com".into(), "www.example.com".into()],
             port: 80,
             ssl: false,
+            ssl_port: 443,
             root: r"C:\www\example".into(),
+            php: false,
+            php_port: 9000,
             index: vec!["index.html".into(), "index.htm".into()],
             rewrite: String::new(),
             gzip: true,
             expires_days: 30,
             client_max_body_size: "50m".into(),
             force_https: false,
+            proxy_enabled: false,
+            proxy_path: String::new(),
             proxy_pass: String::new(),
             proxy_headers: true,
             access_log: String::new(),
@@ -1256,12 +1510,107 @@ mod tests {
     #[test]
     fn render_proxy_site() {
         let mut s = sample();
+        s.proxy_enabled = true;
         s.proxy_pass = "http://127.0.0.1:3000".into();
         let c = render_conf(&s);
         assert!(c.contains("proxy_pass http://127.0.0.1:3000;"));
         assert!(c.contains("proxy_set_header Host $host;"));
-        // 反代站不该再写静态的 try_files
-        assert!(!c.contains("try_files"));
+        // 整站反代（默认路径 /）不该再写静态的 try_files
+        assert!(!c.contains("try_files"), "整站反代不该有 try_files:\n{c}");
+    }
+
+    #[test]
+    fn render_proxy_switch_off_ignores_target() {
+        // 开关关掉时，即使残留了目标地址也不能生成反代
+        let mut s = sample();
+        s.proxy_enabled = false;
+        s.proxy_pass = "http://127.0.0.1:3000".into();
+        let c = render_conf(&s);
+        assert!(!c.contains("proxy_pass"), "开关关闭不该生成反代:\n{c}");
+        assert!(c.contains("try_files $uri $uri/ /index.html;"));
+    }
+
+    #[test]
+    fn render_proxy_sub_path() {
+        // 只代理 /api 时，其余路径仍走静态
+        let mut s = sample();
+        s.proxy_enabled = true;
+        s.proxy_path = "/api".into();
+        s.proxy_pass = "http://127.0.0.1:3000".into();
+        let c = render_conf(&s);
+        assert!(c.contains("location /api {"), "反代路径没生效:\n{c}");
+        assert!(c.contains("location / {"), "子路径反代时仍需静态 location:\n{c}");
+        assert!(c.contains("try_files $uri $uri/ /index.html;"));
+    }
+
+    #[test]
+    fn proxy_path_gets_leading_slash() {
+        let mut s = sample();
+        s.proxy_path = "api/v1".into();
+        assert_eq!(s.effective_proxy_path(), "/api/v1");
+        s.proxy_path = "  ".into();
+        assert_eq!(s.effective_proxy_path(), "/");
+    }
+
+    #[test]
+    fn php_prepends_index_php() {
+        let mut s = sample();
+        s.php = true;
+        s.index = vec!["index.html".into(), "index.htm".into()];
+        assert_eq!(s.effective_index()[0], "index.php");
+        let c = render_conf(&s);
+        assert!(c.contains("index index.php index.html index.htm;"), "{c}");
+        assert!(c.contains("fastcgi_pass 127.0.0.1:9000;"), "{c}");
+        assert!(c.contains("include fastcgi_params;"), "{c}");
+        // 关键：不存在的 .php 必须直接 404，不能交给 PHP-FPM
+        assert!(c.contains("try_files $uri =404;"), "{c}");
+    }
+
+    #[test]
+    fn php_off_keeps_index_as_is() {
+        let s = sample();
+        assert_eq!(s.effective_index()[0], "index.html");
+        assert!(!render_conf(&s).contains("fastcgi_pass"));
+    }
+
+    #[test]
+    fn php_custom_port() {
+        let mut s = sample();
+        s.php = true;
+        s.php_port = 9001;
+        assert!(render_conf(&s).contains("fastcgi_pass 127.0.0.1:9001;"));
+    }
+
+    #[test]
+    fn ssl_custom_port() {
+        let mut s = sample();
+        s.ssl = true;
+        s.ssl_port = 8443;
+        s.ssl_cert = "cert/a.pem".into();
+        s.ssl_key = "cert/a.key".into();
+        let c = render_conf(&s);
+        assert!(c.contains("listen 8443 ssl;"), "{c}");
+        assert!(!c.contains("listen 443 ssl;"));
+    }
+
+    #[test]
+    fn default_root_and_cert_paths() {
+        let mut s = sample();
+        s.root = String::new();
+        s.ssl = true;
+        assert_eq!(s.effective_cert(), "cert/example.com.pem");
+        assert_eq!(s.effective_key(), "cert/example.com.key");
+        let c = render_conf(&s);
+        // 没填根目录时应该落到 www/<站点>
+        assert!(c.contains("www/example.com"), "默认根目录没生效:\n{c}");
+    }
+
+    #[test]
+    fn custom_root_overrides_default() {
+        let mut s = sample();
+        s.root = r"D:\sites\demo".into();
+        let c = render_conf(&s);
+        assert!(c.contains("root D:/sites/demo;"));
     }
 
     #[test]

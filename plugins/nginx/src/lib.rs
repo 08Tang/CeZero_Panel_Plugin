@@ -1376,6 +1376,7 @@ fn dispatch_action(id: &str) -> Outcome {
         "sites_toggle" => sites::action_toggle(),
         "sites_cert" => sites::action_cert(),
         "sites_init" => sites::action_init(),
+        "sites_read_file" => sites::action_read_file(),
 
         other => {
             log("warn", &format!("未知动作: {other}"));
