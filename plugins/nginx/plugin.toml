@@ -32,7 +32,7 @@ accent = "#10b981"
 category = "service"
 order = 10
 default_enabled = false
-tags = ["Web", "反向代理"]
+tags = ["Web"]
 
 [lib]
 file = "nginx"
