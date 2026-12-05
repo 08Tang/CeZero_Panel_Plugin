@@ -117,10 +117,10 @@
   }
 
   .ng-editor {
-    width: min(720px, 100%);
-    /* 关键：给一个确定的高度上限，flex 子项才能正确收缩。
-       只写 max-height 时，内容会被压扁成 0。 */
-    height: min(760px, 100%);
+    /* 加宽：内容分两栏，单栏太窄会拉得很长 */
+    width: min(880px, 100%);
+    /* 高度自适应内容，最多到视口 86%，不再写死 760px */
+    max-height: 86vh;
     display: flex;
     flex-direction: column;
     background: linear-gradient(180deg, #1a2030 0%, #141922 100%);
@@ -134,23 +134,44 @@
     display: flex;
     align-items: center;
     gap: 10px;
-    padding: 16px 20px;
+    padding: 15px 20px;
     border-bottom: 1px solid var(--line-1);
     flex: 0 0 auto;
   }
   .ng-editor-title { font-size: 14px; font-weight: 600; color: var(--text-1); }
   .ng-editor-head .spacer { flex: 1; }
 
+  /* 分组标签 */
+  .ng-tabs {
+    display: flex;
+    gap: 2px;
+    padding: 0 20px;
+    border-bottom: 1px solid var(--line-1);
+    flex: 0 0 auto;
+  }
+  .ng-tab {
+    padding: 9px 13px;
+    font-size: 12px;
+    color: var(--text-3);
+    background: none;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    cursor: pointer;
+    transition: color .15s, border-color .15s;
+    font-family: inherit;
+  }
+  .ng-tab:hover { color: var(--text-2); }
+  .ng-tab.on {
+    color: var(--brand-500);
+    border-bottom-color: var(--brand-500);
+  }
+
   .ng-editor-body {
-    padding: 18px 20px;
+    padding: 16px 20px 18px;
     overflow-y: auto;
-    /* 关键：min-height:0 让它在 flex 容器里能被压缩并滚动，
-       否则内容会撑破容器或被裁掉。 */
+    /* min-height:0 让它在 flex 容器里能被压缩并滚动 */
     flex: 1 1 auto;
     min-height: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 14px;
   }
   .ng-editor-body::-webkit-scrollbar { width: 9px; }
   .ng-editor-body::-webkit-scrollbar-thumb {
@@ -158,7 +179,11 @@
     border-radius: 6px;
   }
 
-  .ng-field { display: flex; flex-direction: column; gap: 6px; }
+  /* 标签页内容 */
+  .ng-pane { display: none; flex-direction: column; gap: 13px; }
+  .ng-pane.on { display: flex; }
+
+  .ng-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
   .ng-field > label {
     font-size: 11.5px;
     color: var(--text-3);
@@ -181,14 +206,15 @@
     font-size: 12.5px;
     outline: none;
     transition: border-color .16s, box-shadow .16s;
+    box-sizing: border-box;
   }
   .ng-field textarea {
     height: auto;
-    min-height: 78px;
+    min-height: 84px;
     padding: 9px 11px;
     font-family: var(--font-mono);
-    font-size: 11.5px;
-    line-height: 1.6;
+    font-size: 11px;
+    line-height: 1.55;
     resize: vertical;
   }
   .ng-field input:focus,
@@ -196,17 +222,41 @@
     border-color: rgba(129, 140, 248, .7);
     box-shadow: 0 0 0 3px rgba(99, 102, 241, .16);
   }
-  .ng-field .hint { font-size: 11px; color: var(--text-4); line-height: 1.7; }
+  .ng-field .hint { font-size: 11px; color: var(--text-4); line-height: 1.6; }
 
   .ng-row2 {
     display: grid;
     grid-template-columns: 1fr 1fr;
-    gap: 14px;
+    gap: 13px;
   }
   .ng-row3 {
     display: grid;
     grid-template-columns: 1fr 1fr 1fr;
-    gap: 14px;
+    gap: 13px;
+  }
+
+  /* 开关行 */
+  .ng-switch-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 9px 12px;
+    border: 1px solid var(--line-1);
+    border-radius: var(--radius-sm);
+    background: var(--surface-sunken);
+  }
+  .ng-switch-row .txt {
+    font-size: 12px;
+    color: var(--text-2);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+  .ng-switch-row .txt .sub {
+    font-size: 10.5px;
+    color: var(--text-4);
   }
 
   /* 开关 */
@@ -216,6 +266,7 @@
     gap: 9px;
     cursor: pointer;
     user-select: none;
+    flex: 0 0 auto;
   }
   .ng-switch input { display: none; }
   .ng-switch .track {
@@ -249,19 +300,6 @@
     padding: 14px 20px;
     border-top: 1px solid var(--line-1);
     flex: 0 0 auto;
-  }
-
-  .ng-sep {
-    height: 1px;
-    background: var(--line-1);
-    margin: 2px 0;
-  }
-
-  .ng-section-title {
-    font-size: 12px;
-    color: var(--text-2);
-    font-weight: 600;
-    margin-top: 4px;
   }
 </style>
 
@@ -421,143 +459,179 @@
           <span class="spacer"></span>
           <button class="btn ghost sm" id="ng-x">关闭</button>
         </div>
+
+        <div class="ng-tabs">
+          <button class="ng-tab on" data-tab="basic">基础</button>
+          <button class="ng-tab" data-tab="ssl">HTTPS</button>
+          <button class="ng-tab" data-tab="proxy">反向代理</button>
+          <button class="ng-tab" data-tab="adv">高级</button>
+        </div>
+
         <div class="ng-editor-body">
-          <div class="ng-row2">
-            <div class="ng-field">
-              <label>站点标识 <span class="req">*</span></label>
-              <input type="text" id="f-id" value="${esc(s.id)}"
-                     ${site ? 'readonly' : ''} placeholder="example.com">
-              <div class="hint">同时作为配置文件名，只能用字母数字点横线下划线</div>
-            </div>
-            <div class="ng-field">
-              <label>备注名</label>
-              <input type="text" id="f-name" value="${esc(s.name)}" placeholder="可选，列表里显示">
-            </div>
-          </div>
 
-          <div class="ng-field">
-            <label>域名 <span class="req">*</span></label>
-            <input type="text" id="f-domains" value="${esc((s.domains || []).join(' '))}"
-                   placeholder="example.com www.example.com">
-            <div class="hint">多个域名用空格分隔，第一个作为主域名</div>
-          </div>
-
-          <div class="ng-row2">
-            <div class="ng-field">
-              <label>监听端口 <span class="req">*</span></label>
-              <input type="number" id="f-port" value="${s.port}" min="1" max="65535">
-            </div>
-            <div class="ng-field">
-              <label>站点根目录 <span class="req">*</span></label>
-              <input type="text" id="f-root" value="${esc(s.root)}" placeholder="C:\\www\\example">
-            </div>
-          </div>
-
-          <div class="ng-field">
-            <label>首页文件</label>
-            <input type="text" id="f-index" value="${esc((s.index || []).join(' '))}"
-                   placeholder="index.html index.htm">
-          </div>
-
-          <div class="ng-row2">
-            <div class="ng-field">
-              <label>伪静态规则</label>
-              <select class="sel" id="f-rewrite">
-                <option value="">不启用</option>
-                <option value="wordpress">WordPress</option>
-                <option value="laravel">Laravel</option>
-                <option value="thinkphp">ThinkPHP</option>
-                <option value="vue">Vue / React SPA</option>
-              </select>
-            </div>
-            <div class="ng-field">
-              <label>上传体积上限</label>
-              <input type="text" id="f-cmbs" value="${esc(s.client_max_body_size)}" placeholder="50m">
-            </div>
-          </div>
-
-          <div class="ng-sep"></div>
-          <div class="ng-section-title">反向代理</div>
-
-          <div class="ng-field">
-            <label>代理目标</label>
-            <input type="text" id="f-proxy" value="${esc(s.proxy_pass)}"
-                   placeholder="http://127.0.0.1:3000（留空 = 静态站点）">
-            <div class="hint">填了之后站点会转发到该地址，不再走静态文件</div>
-          </div>
-
-          <label class="ng-switch">
-            <input type="checkbox" id="f-proxy-h" ${s.proxy_headers ? 'checked' : ''}>
-            <span class="track"></span>
-            <span class="txt">转发真实 IP 头（X-Real-IP / X-Forwarded-For）</span>
-          </label>
-
-          <div class="ng-sep"></div>
-          <div class="ng-section-title">HTTPS</div>
-
-          <label class="ng-switch">
-            <input type="checkbox" id="f-ssl" ${s.ssl ? 'checked' : ''}>
-            <span class="track"></span>
-            <span class="txt">启用 HTTPS（监听 443）</span>
-          </label>
-
-          <div id="ng-ssl-box" style="display:${s.ssl ? 'flex' : 'none'};flex-direction:column;gap:14px">
+          <!-- 基础 -->
+          <div class="ng-pane on" data-pane="basic">
             <div class="ng-row2">
               <div class="ng-field">
-                <label>证书文件路径</label>
-                <input type="text" id="f-cert" value="${esc(s.ssl_cert)}"
-                       placeholder="cert/example.com/fullchain.pem">
+                <label>站点标识 <span class="req">*</span></label>
+                <input type="text" id="f-id" value="${esc(s.id)}"
+                       ${site ? 'readonly' : ''} placeholder="example.com">
+                <div class="hint">同时作为配置文件名，只能用字母数字点横线下划线</div>
               </div>
               <div class="ng-field">
-                <label>私钥文件路径</label>
-                <input type="text" id="f-key" value="${esc(s.ssl_key)}"
-                       placeholder="cert/example.com/privkey.pem">
+                <label>备注名</label>
+                <input type="text" id="f-name" value="${esc(s.name)}" placeholder="可选，列表里显示">
               </div>
             </div>
 
             <div class="ng-field">
-              <label>或上传证书内容</label>
-              <textarea id="f-cert-pem" placeholder="-----BEGIN CERTIFICATE-----&#10;...&#10;-----END CERTIFICATE-----"></textarea>
-              <div class="hint">粘贴后保存会自动写入 runtime/conf/cert/&lt;站点&gt;/</div>
+              <label>域名 <span class="req">*</span></label>
+              <input type="text" id="f-domains" value="${esc((s.domains || []).join(' '))}"
+                     placeholder="example.com www.example.com">
+              <div class="hint">多个域名用空格分隔，第一个作为主域名</div>
+            </div>
+
+            <div class="ng-row2">
+              <div class="ng-field">
+                <label>监听端口 <span class="req">*</span></label>
+                <input type="number" id="f-port" value="${s.port}" min="1" max="65535">
+              </div>
+              <div class="ng-field">
+                <label>站点根目录 <span class="req">*</span></label>
+                <input type="text" id="f-root" value="${esc(s.root)}" placeholder="C:\\www\\example">
+              </div>
             </div>
 
             <div class="ng-field">
-              <label>或上传私钥内容</label>
-              <textarea id="f-key-pem" placeholder="-----BEGIN PRIVATE KEY-----&#10;...&#10;-----END PRIVATE KEY-----"></textarea>
+              <label>首页文件</label>
+              <input type="text" id="f-index" value="${esc((s.index || []).join(' '))}"
+                     placeholder="index.html index.htm">
             </div>
 
-            <label class="ng-switch">
-              <input type="checkbox" id="f-force" ${s.force_https ? 'checked' : ''}>
-              <span class="track"></span>
-              <span class="txt">强制 HTTPS（HTTP 请求 301 跳转）</span>
-            </label>
-          </div>
-
-          <div class="ng-sep"></div>
-          <div class="ng-section-title">其它</div>
-
-          <div class="ng-row2">
             <div class="ng-field">
-              <label>静态资源缓存（天）</label>
-              <input type="number" id="f-expires" value="${s.expires_days}" min="0" max="3650">
+              <label>备注</label>
+              <input type="text" id="f-remark" value="${esc(s.remark)}" placeholder="可选">
             </div>
+          </div>
+
+          <!-- HTTPS -->
+          <div class="ng-pane" data-pane="ssl">
+            <div class="ng-switch-row">
+              <span class="txt">
+                启用 HTTPS
+                <span class="sub">监听 443 端口，需要证书</span>
+              </span>
+              <label class="ng-switch">
+                <input type="checkbox" id="f-ssl" ${s.ssl ? 'checked' : ''}>
+                <span class="track"></span>
+              </label>
+            </div>
+
+            <div id="ng-ssl-box" style="display:${s.ssl ? 'flex' : 'none'};flex-direction:column;gap:13px">
+              <div class="ng-row2">
+                <div class="ng-field">
+                  <label>证书文件路径</label>
+                  <input type="text" id="f-cert" value="${esc(s.ssl_cert)}"
+                         placeholder="cert/example.com/fullchain.pem">
+                </div>
+                <div class="ng-field">
+                  <label>私钥文件路径</label>
+                  <input type="text" id="f-key" value="${esc(s.ssl_key)}"
+                         placeholder="cert/example.com/privkey.pem">
+                </div>
+              </div>
+
+              <div class="ng-field">
+                <label>或粘贴证书内容</label>
+                <textarea id="f-cert-pem" placeholder="-----BEGIN CERTIFICATE-----&#10;...&#10;-----END CERTIFICATE-----"></textarea>
+                <div class="hint">粘贴后保存会自动写入 runtime/conf/cert/&lt;站点&gt;/fullchain.pem</div>
+              </div>
+
+              <div class="ng-field">
+                <label>或粘贴私钥内容</label>
+                <textarea id="f-key-pem" placeholder="-----BEGIN PRIVATE KEY-----&#10;...&#10;-----END PRIVATE KEY-----"></textarea>
+              </div>
+
+              <div class="ng-switch-row">
+                <span class="txt">
+                  强制 HTTPS
+                  <span class="sub">HTTP 请求 301 跳转到 HTTPS</span>
+                </span>
+                <label class="ng-switch">
+                  <input type="checkbox" id="f-force" ${s.force_https ? 'checked' : ''}>
+                  <span class="track"></span>
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <!-- 反向代理 -->
+          <div class="ng-pane" data-pane="proxy">
             <div class="ng-field">
-              <label>访问日志路径</label>
-              <input type="text" id="f-access" value="${esc(s.access_log)}" placeholder="留空 = logs/&lt;站点&gt;.access.log">
+              <label>代理目标</label>
+              <input type="text" id="f-proxy" value="${esc(s.proxy_pass)}"
+                     placeholder="http://127.0.0.1:3000">
+              <div class="hint">留空 = 纯静态站点；填了之后所有请求转发到该地址</div>
+            </div>
+
+            <div class="ng-switch-row">
+              <span class="txt">
+                转发真实 IP 头
+                <span class="sub">X-Real-IP / X-Forwarded-For / X-Forwarded-Proto</span>
+              </span>
+              <label class="ng-switch">
+                <input type="checkbox" id="f-proxy-h" ${s.proxy_headers ? 'checked' : ''}>
+                <span class="track"></span>
+              </label>
             </div>
           </div>
 
-          <div class="ng-field">
-            <label>备注</label>
-            <input type="text" id="f-remark" value="${esc(s.remark)}">
+          <!-- 高级 -->
+          <div class="ng-pane" data-pane="adv">
+            <div class="ng-row2">
+              <div class="ng-field">
+                <label>伪静态规则</label>
+                <select class="sel" id="f-rewrite">
+                  <option value="">不启用</option>
+                  <option value="wordpress">WordPress</option>
+                  <option value="laravel">Laravel</option>
+                  <option value="thinkphp">ThinkPHP</option>
+                  <option value="vue">Vue / React SPA</option>
+                </select>
+              </div>
+              <div class="ng-field">
+                <label>上传体积上限</label>
+                <input type="text" id="f-cmbs" value="${esc(s.client_max_body_size)}" placeholder="50m">
+              </div>
+            </div>
+
+            <div class="ng-row2">
+              <div class="ng-field">
+                <label>静态资源缓存（天）</label>
+                <input type="number" id="f-expires" value="${s.expires_days}" min="0" max="3650">
+                <div class="hint">0 = 不设置缓存头</div>
+              </div>
+              <div class="ng-field">
+                <label>访问日志路径</label>
+                <input type="text" id="f-access" value="${esc(s.access_log)}"
+                       placeholder="留空 = logs/&lt;站点&gt;.access.log">
+              </div>
+            </div>
+
+            <div class="ng-switch-row">
+              <span class="txt">
+                gzip 压缩
+                <span class="sub">文本、JSON、JS、CSS 等</span>
+              </span>
+              <label class="ng-switch">
+                <input type="checkbox" id="f-gzip" ${s.gzip ? 'checked' : ''}>
+                <span class="track"></span>
+              </label>
+            </div>
           </div>
 
-          <label class="ng-switch">
-            <input type="checkbox" id="f-gzip" ${s.gzip ? 'checked' : ''}>
-            <span class="track"></span>
-            <span class="txt">启用 gzip 压缩</span>
-          </label>
         </div>
+
         <div class="ng-editor-foot">
           <button class="btn ghost" id="ng-cancel">取消</button>
           <button class="btn primary" id="ng-save">保存</button>
@@ -572,6 +646,20 @@
     //
     // position: fixed 仍然相对视口定位，所以挂在容器里不影响全屏覆盖。
     root.appendChild(mask);
+
+    // —— 标签切换 ——
+    const tabs = [...mask.querySelectorAll('.ng-tab')];
+    const panes = [...mask.querySelectorAll('.ng-pane')];
+    tabs.forEach((tab) => {
+      tab.onclick = () => {
+        const name = tab.dataset.tab;
+        tabs.forEach((t) => t.classList.toggle('on', t === tab));
+        panes.forEach((p) => p.classList.toggle('on', p.dataset.pane === name));
+        // 切页后把滚动位置复位，否则会停在上一个页的中间
+        mask.querySelector('.ng-editor-body').scrollTop = 0;
+      };
+    });
+
     // 伪静态下拉回填（select 可能已被自绘组件接管，直接设 value 即可）
     const rw = mask.querySelector('#f-rewrite');
     rw.value = s.rewrite || '';
@@ -583,10 +671,9 @@
 
     mask.querySelector('#ng-x').onclick = closeEditor;
     mask.querySelector('#ng-cancel').onclick = closeEditor;
-    // 点遮罩关闭（编辑器是无损表单，允许误关）
-    mask.addEventListener('mousedown', (e) => {
-      if (e.target === mask) closeEditor();
-    });
+
+    // 注意：**不监听遮罩点击** —— 编辑器里有大量输入框，
+    // 误点空白处就丢掉已填内容代价太大。只能通过「关闭 / 取消 / 保存」离开。
 
     mask.querySelector('#ng-save').onclick = () => save(site);
 
@@ -628,7 +715,8 @@
       proxy_pass: g('f-proxy'),
       proxy_headers: gc('f-proxy-h'),
       access_log: g('f-access'),
-      error_log: g('f-error'),
+      // 错误日志没有暴露输入框，交给后端用默认路径
+      error_log: '',
       ssl_cert: g('f-cert'),
       ssl_key: g('f-key'),
       remark: g('f-remark'),
