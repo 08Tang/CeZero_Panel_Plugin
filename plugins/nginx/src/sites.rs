@@ -460,21 +460,21 @@ fn normalize_page_uri(input: &str, default_name: &str) -> String {
     }
 }
 
-/// 站点默认根目录：`<runtime>/www/<站点标识>`。
+/// 站点默认根目录：`<面板根>/www/<站点标识>`。
+///
+/// 放在面板根目录下（而不是插件的 `runtime/` 里），用户能直接
+/// 在面板文件夹里找到自己的网站文件；卸载/重装 Nginx 也不会
+/// 连带删掉站点内容。
 pub fn default_site_root(id: &str) -> String {
-    match runtime_dir() {
-        Some(rt) => rt
-            .join("www")
-            .join(id)
-            .to_string_lossy()
-            .replace('\\', "/"),
+    match crate::sites_www_dir() {
+        Some(dir) => dir.join(id).to_string_lossy().replace('\\', "/"),
         None => format!("www/{id}"),
     }
 }
 
-/// `runtime/www` 目录（站点默认根目录的父目录）。
+/// 站点文件根目录 `<面板根>/www`。
 pub fn www_dir() -> Option<PathBuf> {
-    Some(runtime_dir()?.join("www"))
+    crate::sites_www_dir()
 }
 
 /* ============================ 路径 ============================ */

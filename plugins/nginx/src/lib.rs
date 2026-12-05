@@ -238,6 +238,14 @@ fn set_setting(key: &str, value: &str) -> bool {
     unsafe { f(host.ctx, Str::new(key), Str::new(value)) == 1 }
 }
 
+/// 读取一个布尔型选项（存成 "1"/"0"）。
+///
+/// 未设置时按 `false` 处理 —— 两个开关都是「用户主动开启」的语义，
+/// 默认关闭才不会出现「装好就自己跑起来」的意外。
+fn opt_on(key: &str) -> bool {
+    get_setting(key).as_deref() == Some("1")
+}
+
 /// 插件自身目录。
 fn plugin_dir() -> Option<PathBuf> {
     if let Some(d) = STATE.plugin_dir.get() {
@@ -262,6 +270,27 @@ fn plugin_dir() -> Option<PathBuf> {
 /// Nginx 运行时根目录：`<插件目录>/runtime`。
 fn runtime_dir() -> Option<PathBuf> {
     Some(plugin_dir()?.join(RUNTIME_DIR))
+}
+
+/// 面板根目录（`cezero-panel/`）。
+///
+/// 插件目录是 `<面板根>/plugins/nginx`，往上两级就是面板根。
+/// 站点根目录放在这里而不是插件目录下，是为了让用户能在面板目录里
+/// 直接找到自己的网站文件 —— 卸载/重装 Nginx 不会连带删掉站点内容。
+pub(crate) fn panel_root() -> Option<PathBuf> {
+    let pd = plugin_dir()?;
+    // plugins/nginx -> plugins -> <面板根>
+    pd.parent()?.parent().map(|p| p.to_path_buf())
+}
+
+/// 站点文件根目录：`<面板根>/www`。
+///
+/// 取不到面板根时退回 `<插件目录>/runtime/www`，保证功能不中断。
+pub(crate) fn sites_www_dir() -> Option<PathBuf> {
+    match panel_root() {
+        Some(root) => Some(root.join("www")),
+        None => runtime_dir().map(|rt| rt.join("www")),
+    }
 }
 
 /// `nginx.exe` 的路径。
@@ -1113,12 +1142,14 @@ fn info_json() -> String {
         .unwrap_or(0);
     let version = nginx_version();
     let sites = sites::sites_summary();
+    let auto_start = opt_on("auto_start");
+    let stop_with_panel = opt_on("stop_with_panel");
 
     format!(
         "{{\"installed\":{installed},\"running\":{running},\"listening\":{listening},\
 \"pids\":{pids_json},\"port\":{port},\"uptime\":{uptime},\
 \"version\":\"{version}\",\"runtime\":{rt_json},\"config\":{conf_json},\"exe\":{exe_json},\
-\"sites\":{sites}}}",
+\"sites\":{sites},\"opts\":{{\"auto_start\":{auto_start},\"stop_with_panel\":{stop_with_panel}}}}}",
         pids_json = json_u32_array(&pids),
         version = json_escape(&version),
         rt_json = json_opt(&rt),
@@ -1541,6 +1572,36 @@ fn dispatch_action(id: &str) -> Outcome {
         "sites_init" => sites::action_init(),
         "sites_read_file" => sites::action_read_file(),
 
+        // 保存一个开关（自动启动 / 随面板退出）。
+        // 参数走设置中转：`__opt` 是键名，`__val` 是 "1"/"0"。
+        "set_opt" => {
+            let key = get_setting("__opt").unwrap_or_default();
+            let on = get_setting("__val").as_deref() == Some("1");
+            let name = match key.as_str() {
+                "auto_start" => "auto_start",
+                "stop_with_panel" => "stop_with_panel",
+                _ => {
+                    return Outcome::err(Code::InvalidArg, "未知的选项");
+                }
+            };
+            if !set_setting(name, if on { "1" } else { "0" }) {
+                return Outcome::err(Code::Internal, "保存设置失败");
+            }
+            log(
+                "info",
+                &format!(
+                    "{}已{}",
+                    if name == "auto_start" {
+                        "开机自动启动"
+                    } else {
+                        "随面板退出停止"
+                    },
+                    if on { "开启" } else { "关闭" }
+                ),
+            );
+            Outcome::ok_owned(format!("{{\"ok\":true,\"{name}\":{on}}}"))
+        }
+
         other => {
             log("warn", &format!("未知动作: {other}"));
             Outcome::err(Code::Unsupported, "未知动作")
@@ -1573,8 +1634,20 @@ unsafe extern "C" fn nginx_init(host: *const HostApi) -> Outcome {
         ),
     );
 
-    // 不自动启动：Nginx 是用户显式管理的服务，
-    // 面板重启不该悄悄把 Web 服务拉起来。要用就点「启动」。
+    // 按用户设置决定是否自动拉起。
+    //
+    // 默认不自动启动 —— 面板重启不该悄悄把 Web 服务拉起来。
+    // 只有用户在「Nginx 管理」里显式开了开关才这么做。
+    if installed && opt_on("auto_start") && nginx_pids().is_empty() {
+        log("info", "已开启自动启动，正在拉起 Nginx");
+        let o = do_start();
+        if o.code == Code::Ok as i32 {
+            log("info", "自动启动成功");
+        } else {
+            let msg = unsafe { o.message.as_str() }.unwrap_or("未知原因");
+            log("warn", &format!("自动启动失败: {msg}"));
+        }
+    }
 
     Outcome::ok()
 }
@@ -1769,9 +1842,17 @@ unsafe extern "C" fn nginx_on_dialog_result(request_id: u64, result: i32, path: 
 /// 释放资源。
 unsafe extern "C" fn nginx_shutdown() {
     log("info", "Nginx 插件正在卸载");
+
+    // 按用户设置决定要不要把 Nginx 一起停掉。
+    //
+    // 默认**不停** —— 面板退出不该把用户的 Web 服务一起关掉，
+    // 否则面板一崩，站点全挂。用户想要「一起停」的语义才停。
+    if opt_on("stop_with_panel") && !nginx_pids().is_empty() {
+        log("info", "已开启随面板退出，正在停止 Nginx");
+        let _ = do_stop();
+    }
+
     STATE.ready.store(false, Ordering::SeqCst);
-    // 注意：不在这里停止 Nginx —— 面板退出不该把用户的 Web 服务一起关掉。
-    // 只回收子进程句柄。
     cleanup_child();
 }
 

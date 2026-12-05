@@ -178,6 +178,12 @@ title = "恢复默认配置"
 kind = "custom"
 style = "neutral"
 
+[[actions]]
+id = "set_opt"
+title = "保存选项"
+kind = "custom"
+style = "neutral"
+
 # 日志
 [[actions]]
 id = "read_log"

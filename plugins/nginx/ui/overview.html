@@ -16,6 +16,64 @@
   }
   .ng-ctl .spacer { flex: 1; }
 
+  /* —— 选项行（自动启动 / 随面板退出） —— */
+  .ng-opt {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    margin-top: 12px;
+    padding: 13px 15px;
+    border-radius: 17px;
+    background: rgba(255, 255, 255, .028);
+    border: 1px solid rgba(255, 255, 255, .055);
+  }
+  .ng-opt-txt { flex: 1; min-width: 0; }
+  .ng-opt-title { font-size: 13px; font-weight: 550; color: var(--fg, #e7ecf3); }
+  .ng-opt-sub {
+    margin-top: 3px;
+    font-size: 11.5px;
+    color: var(--fg-dim, #7c8798);
+    line-height: 1.5;
+  }
+
+  .ng-switch { flex: 0 0 auto; position: relative; display: inline-flex; }
+  .ng-switch input { position: absolute; opacity: 0; width: 0; height: 0; }
+  .ng-track {
+    display: block;
+    width: 42px;
+    height: 24px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, .1);
+    border: 1px solid rgba(255, 255, 255, .09);
+    cursor: pointer;
+    transition: background .26s cubic-bezier(.32, .72, 0, 1),
+                border-color .26s cubic-bezier(.32, .72, 0, 1);
+  }
+  .ng-track::after {
+    content: '';
+    display: block;
+    width: 18px;
+    height: 18px;
+    margin: 2px;
+    border-radius: 50%;
+    background: #c3ccd9;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, .35);
+    transition: transform .26s cubic-bezier(.32, .72, 0, 1),
+                background .26s cubic-bezier(.32, .72, 0, 1);
+  }
+  .ng-switch input:checked + .ng-track {
+    background: rgba(56, 152, 255, .32);
+    border-color: rgba(56, 152, 255, .55);
+  }
+  .ng-switch input:checked + .ng-track::after {
+    transform: translateX(18px);
+    background: #4da3ff;
+  }
+  .ng-switch input:focus-visible + .ng-track {
+    outline: 2px solid rgba(77, 163, 255, .5);
+    outline-offset: 2px;
+  }
+
   /* 运行状态指示 */
   .ng-state {
     display: flex;
@@ -108,6 +166,30 @@
     <span class="spacer"></span>
     <button class="btn ghost" id="ng-refresh">重新检测</button>
   </div>
+
+  <!-- 开机自启 -->
+  <div class="ng-opt" id="ng-auto-box" style="display:none">
+    <div class="ng-opt-txt">
+      <div class="ng-opt-title">软件启动后自动启动 Nginx</div>
+      <div class="ng-opt-sub">面板启动时若 Nginx 没在运行，自动拉起</div>
+    </div>
+    <label class="ng-switch">
+      <input type="checkbox" id="ng-auto-start">
+      <span class="ng-track"></span>
+    </label>
+  </div>
+
+  <!-- 随面板退出 -->
+  <div class="ng-opt" id="ng-follow-box" style="display:none">
+    <div class="ng-opt-txt">
+      <div class="ng-opt-title">面板退出时同步停止 Nginx</div>
+      <div class="ng-opt-sub">关闭软件或服务停止时一并停掉 Nginx，避免端口被占</div>
+    </div>
+    <label class="ng-switch">
+      <input type="checkbox" id="ng-follow">
+      <span class="ng-track"></span>
+    </label>
+  </div>
 </div>
 
 <script>
@@ -193,6 +275,14 @@
     show($('ng-reinstall'), installed);
     show($('ng-uninstall'), installed);
 
+    // 两个选项只在已安装时有意义
+    show($('ng-auto-box'), installed);
+    show($('ng-follow-box'), installed);
+    if (installed && info.opts) {
+      $('ng-auto-start').checked = !!info.opts.auto_start;
+      $('ng-follow').checked = !!info.opts.stop_with_panel;
+    }
+
     $('ng-hint').innerHTML = installed
       ? '重装会弹窗让你选择安装包，并覆盖 <code>runtime/</code>（配置与日志会丢失）；'
         + '卸载会停止服务并删除 <code>runtime/</code>。'
@@ -212,6 +302,11 @@
         toast((r && r.message) || '操作失败', 'err');
       }
     } finally {
+      // 无论成功、失败还是取消，都先把按钮放开。
+      // refresh() 里会按最新状态重新设置 disabled —— 但那只管服务控制
+      // 那几个按钮，管理区（安装/重装/卸载）的按钮必须在这里还原，
+      // 否则点一次卸载（哪怕取消）按钮就永久变灰，只能刷新页面。
+      if (btn) btn.disabled = false;
       await refresh();
     }
   }
@@ -242,6 +337,42 @@
   };
 
   $('ng-uninstall').onclick = (e) => doAct('uninstall', e.currentTarget);
+
+  /* ---------- 选项开关 ---------- */
+
+  /**
+   * 保存一个开关。
+   *
+   * 勾错了要能改回来 —— 失败时把 checkbox 恢复原状，
+   * 不能让界面显示的状态和实际存的不一致。
+   */
+  async function saveOpt(input, key, label) {
+    const want = input.checked;
+    input.disabled = true;
+    try {
+      // 动作接口没有请求体，数据得先写进设置
+      await api('/settings', {
+        method: 'POST',
+        body: JSON.stringify({ values: { __opt: key, __val: want ? '1' : '0' } }),
+      });
+      const r = await action('set_opt');
+      const code = r && typeof r.code === 'number' ? r.code : 0;
+      if (code !== 0) {
+        input.checked = !want;
+        toast((r && r.message) || '保存失败', 'err');
+        return;
+      }
+      toast(want ? `已开启${label}` : `已关闭${label}`, 'ok');
+    } catch (e) {
+      input.checked = !want;
+      toast('保存失败：' + (e && e.message ? e.message : e), 'err');
+    } finally {
+      input.disabled = false;
+    }
+  }
+
+  $('ng-auto-start').onchange = (e) => saveOpt(e.currentTarget, 'auto_start', '自动启动');
+  $('ng-follow').onchange = (e) => saveOpt(e.currentTarget, 'stop_with_panel', '随面板退出');
 
   /* ---------- 启动 ---------- */
 
