@@ -1,4 +1,4 @@
-﻿//! 站点管理（虚拟主机）。
+//! 站点管理（虚拟主机）。
 //!
 //! # 目录布局
 //!
@@ -119,6 +119,14 @@ pub struct Site {
     pub client_max_body_size: String,
     /// 强制 HTTPS
     pub force_https: bool,
+    /// 自定义 404 页面（开关）
+    pub error_404: bool,
+    /// 404 页面文件名（默认 `404.html`）
+    pub error_404_page: String,
+    /// 自定义 502 页面（开关）
+    pub error_502: bool,
+    /// 502 页面文件名（默认 `502.html`）
+    pub error_502_page: String,
     /// 反向代理规则（可多条，按顺序生成 location）
     pub proxies: Vec<ProxyRule>,
     /// 反代时是否转发真实 IP 头
@@ -212,6 +220,18 @@ impl Site {
                 .unwrap_or("50m")
                 .to_string(),
             force_https: obj.get("force_https").and_then(|v| v.as_bool()).unwrap_or(false),
+            error_404: obj.get("error_404").and_then(|v| v.as_bool()).unwrap_or(true),
+            error_404_page: obj
+                .get("error_404_page")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
+            error_502: obj.get("error_502").and_then(|v| v.as_bool()).unwrap_or(false),
+            error_502_page: obj
+                .get("error_502_page")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
             proxies: obj
                 .get("proxies")
                 .and_then(|v| v.as_array())
@@ -280,6 +300,10 @@ impl Site {
                 "\"expires_days\":{expires},",
                 "\"client_max_body_size\":\"{cmbs}\",",
                 "\"force_https\":{force_https},",
+                "\"error_404\":{error_404},",
+                "\"error_404_page\":\"{error_404_page}\",",
+                "\"error_502\":{error_502},",
+                "\"error_502_page\":\"{error_502_page}\",",
                 "\"proxies\":[{proxies}],",
                 "\"proxy_headers\":{proxy_headers},",
                 "\"access_log\":\"{access_log}\",",
@@ -306,6 +330,10 @@ impl Site {
             expires = self.expires_days,
             cmbs = json_escape(&self.client_max_body_size),
             force_https = self.force_https,
+            error_404 = self.error_404,
+            error_404_page = json_escape(&self.error_404_page),
+            error_502 = self.error_502,
+            error_502_page = json_escape(&self.error_502_page),
             proxies = self
                 .proxies
                 .iter()
@@ -366,6 +394,19 @@ impl Site {
         self.proxies.iter().filter(|p| p.is_valid()).collect()
     }
 
+    /// 实际生效的 404 页面路径（带前导斜杠）。
+    ///
+    /// 空则用默认 `404.html`。用户可能填 `404.html` 也可能填 `/404.html`，
+    /// 统一补上前导斜杠 —— `error_page` 的最后一个参数必须是 URI。
+    pub fn effective_404_page(&self) -> String {
+        normalize_page_uri(&self.error_404_page, "404.html")
+    }
+
+    /// 实际生效的 502 页面路径。
+    pub fn effective_502_page(&self) -> String {
+        normalize_page_uri(&self.error_502_page, "502.html")
+    }
+
     /// 是否整站反代（存在匹配 `/` 的规则）。
     ///
     /// 整站反代时不再生成静态 `location /`，否则会冲突。
@@ -401,6 +442,21 @@ impl Site {
         } else {
             self.ssl_key.trim().to_string()
         }
+    }
+}
+
+/// 把用户填的页面名规范成 `error_page` 能用的 URI。
+///
+/// - 空 → 默认文件名
+/// - 补前导斜杠
+/// - 去掉可能的反斜杠
+fn normalize_page_uri(input: &str, default_name: &str) -> String {
+    let s = input.trim().replace('\\', "/");
+    let s = if s.is_empty() { default_name } else { s.as_str() };
+    if s.starts_with('/') {
+        s.to_string()
+    } else {
+        format!("/{s}")
     }
 }
 
@@ -1037,9 +1093,38 @@ pub fn render_conf(site: &Site) -> String {
     }
 
     // —— 错误页 ——
-    out.push('\n');
-    out.push_str("    # 错误页\n");
-    out.push_str("    error_page 404 /404.html;\n");
+    //
+    // 404 默认开（站点建好就带 404.html），502 默认关（多数站点没有）。
+    // 两个都允许自定义文件名。
+    let e404 = site.error_404;
+    let e502 = site.error_502;
+    if e404 || e502 {
+        out.push('\n');
+        out.push_str("    # 错误页\n");
+        if e404 {
+            out.push_str(&format!(
+                "    error_page 404 {};\n",
+                site.effective_404_page()
+            ));
+        }
+        if e502 {
+            out.push_str(&format!(
+                "    error_page 502 503 504 {};\n",
+                site.effective_502_page()
+            ));
+        }
+        // 错误页本身必须能直接访问，且不参与后续重写
+        let pages: Vec<String> = [if e404 { Some(site.effective_404_page()) } else { None },
+                                  if e502 { Some(site.effective_502_page()) } else { None }]
+            .into_iter()
+            .flatten()
+            .collect();
+        for page in &pages {
+            out.push_str(&format!(
+                "    location = {page} {{\n        internal;\n    }}\n"
+            ));
+        }
+    }
 
     // —— 伪静态 ——
     if !site.rewrite.trim().is_empty() {
@@ -1809,6 +1894,10 @@ mod tests {
             expires_days: 30,
             client_max_body_size: "50m".into(),
             force_https: false,
+            error_404: true,
+            error_404_page: String::new(),
+            error_502: false,
+            error_502_page: String::new(),
             proxies: Vec::new(),
             proxy_headers: true,
             access_log: String::new(),
@@ -1836,6 +1925,66 @@ mod tests {
             c.matches('}').count(),
             "大括号不配平"
         );
+    }
+
+    #[test]
+    fn render_default_404_page() {
+        // 默认开 404，文件名为空时用 404.html
+        let s = sample();
+        let c = render_conf(&s);
+        assert!(c.contains("error_page 404 /404.html;"), "{c}");
+        assert!(c.contains("location = /404.html {"), "{c}");
+        assert!(c.contains("internal;"), "{c}");
+        // 502 默认关，不该出现
+        assert!(!c.contains("error_page 502"), "{c}");
+    }
+
+    #[test]
+    fn render_custom_error_pages() {
+        let mut s = sample();
+        s.error_404_page = "notfound.html".into();
+        s.error_502 = true;
+        s.error_502_page = "/bad-gateway.html".into();
+        let c = render_conf(&s);
+        assert!(c.contains("error_page 404 /notfound.html;"), "{c}");
+        // 用户填了带斜杠的，不该出现双斜杠
+        assert!(c.contains("error_page 502 503 504 /bad-gateway.html;"), "{c}");
+        assert!(!c.contains("//"), "不该出现双斜杠:\n{c}");
+        assert!(c.contains("location = /notfound.html {"), "{c}");
+        assert!(c.contains("location = /bad-gateway.html {"), "{c}");
+    }
+
+    #[test]
+    fn error_pages_off() {
+        let mut s = sample();
+        s.error_404 = false;
+        s.error_502 = false;
+        let c = render_conf(&s);
+        assert!(!c.contains("error_page 404"), "{c}");
+        assert!(!c.contains("error_page 502"), "{c}");
+    }
+
+    #[test]
+    fn page_uri_normalized() {
+        assert_eq!(normalize_page_uri("", "404.html"), "/404.html");
+        assert_eq!(normalize_page_uri("404.html", "x"), "/404.html");
+        assert_eq!(normalize_page_uri("/404.html", "x"), "/404.html");
+        assert_eq!(normalize_page_uri("  sub/404.html  ", "x"), "/sub/404.html");
+        assert_eq!(normalize_page_uri(r"sub\404.html", "x"), "/sub/404.html");
+    }
+
+    #[test]
+    fn error_page_json_roundtrip() {
+        let mut s = sample();
+        s.error_404 = true;
+        s.error_404_page = "e404.html".into();
+        s.error_502 = true;
+        s.error_502_page = "e502.html".into();
+        let back = Site::from_json(&s.to_json()).expect("应能解析");
+        assert!(back.error_404);
+        assert_eq!(back.error_404_page, "e404.html");
+        assert!(back.error_502);
+        assert_eq!(back.error_502_page, "e502.html");
     }
 
     #[test]

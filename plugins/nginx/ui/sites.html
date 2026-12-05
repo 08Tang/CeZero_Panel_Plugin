@@ -397,22 +397,43 @@
     line-height: 1;
   }
 
-  /* —— PHP 徽标 —— */
-  .ngs-index-badge {
-    flex: 0 0 auto;
-    align-items: center;
-    height: 23px;
-    padding: 0 10px;
-    border-radius: var(--r-pill, 999px);
-    background: rgba(168, 85, 247, .14);
-    color: #c084fc;
-    border: 1px solid rgba(168, 85, 247, .32);
-    font-size: 10.5px;
-    font-family: var(--font-mono);
-    animation: ngs-pop .28s cubic-bezier(.32, .72, 0, 1);
+  /* —— 首页文件 + PHP 端口 —— */
+  .ngs-index-row {
+    display: grid;
+    /* 首页框吃掉剩余空间，端口框固定 0 宽起步。
+       打开 PHP 时端口框变成 1fr，首页框自动收窄一半。 */
+    grid-template-columns: minmax(0, 1fr) minmax(0, 0fr);
+    gap: 0;
+    align-items: start;
+    transition: grid-template-columns .32s cubic-bezier(.32, .72, 0, 1),
+                gap .32s cubic-bezier(.32, .72, 0, 1);
+  }
+  .ngs-index-row.php-on {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 13px;
+  }
+
+  .ngs-php-port-field {
+    /* 收起时不占位，也不参与焦点顺序 */
+    display: none;
+    overflow: hidden;
+  }
+  .ngs-index-row.php-on .ngs-php-port-field {
+    display: flex;
+    animation: ngs-pane-in .3s cubic-bezier(.32, .72, 0, 1);
   }
 
   .ngs-pane[data-pane="ssl"] .ngs-field textarea { min-height: 100px; }
+
+  /* —— 错误页输入框：默认收起，开关打开才出现 —— */
+  .ngs-err-box {
+    display: none;
+    padding-left: 2px;
+  }
+  .ngs-err-box.on {
+    display: block;
+    animation: ngs-pane-in .28s cubic-bezier(.32, .72, 0, 1);
+  }
 
   /* —— 开关行 —— */
   .ngs-switch-row {
@@ -661,9 +682,9 @@
     .ngs-dialog,
     .ngs-pane.on,
     .ngs-empty,
-    .ngs-index-badge,
     .ngs-open-menu,
-    .ngs-proxy-row {
+    .ngs-proxy-row,
+    .ngs-err-box.on {
       animation: none !important;
     }
     .ngs-item:hover { transform: none; }
@@ -898,6 +919,8 @@
       root: '', php: false, php_port: 9000,
       index: ['index.html', 'index.htm'], rewrite: '', gzip: true,
       expires_days: 30, client_max_body_size: '50m', force_https: false,
+      // 404 默认开（新建站点会自动带一个 404.html），502 默认关
+      error_404: true, error_404_page: '', error_502: false, error_502_page: '',
       proxies: [], proxy_headers: true, access_log: '', error_log: '',
       ssl_cert: '', ssl_key: '', remark: '',
     };
@@ -976,7 +999,7 @@
             <div class="ngs-switch-row">
               <span class="txt">
                 启用 PHP
-                <span class="sub">开启后首页文件会自动在最前面加上 index.php</span>
+                <span class="sub">开启后 index.php 会自动排到首页文件最前面</span>
               </span>
               <label class="ngs-switch">
                 <input type="checkbox" id="f-php" ${s.php ? 'checked' : ''}>
@@ -984,24 +1007,28 @@
               </label>
             </div>
 
-            <div id="ng-php-box" style="display:${s.php ? 'flex' : 'none'};flex-direction:column;gap:13px">
+            <!--
+              首页文件 + PHP-FPM 端口。
+
+              两个字段放在同一个 grid 里：PHP 关闭时端口格是隐藏的
+              （display:none），首页框自然占满整行；PHP 打开后端口格
+              出现，两列各占一半 —— 首页框会平滑地向左收窄，
+              不会突然跳变。
+            -->
+            <div class="ngs-index-row" id="ngs-index-row">
               <div class="ngs-field">
+                <label>首页文件</label>
+                <input type="text" id="f-index" value="${esc((s.index || []).join(' '))}"
+                       placeholder="index.html index.htm" spellcheck="false">
+                <div class="hint">多个用空格分隔，按顺序查找</div>
+              </div>
+
+              <div class="ngs-field ngs-php-port-field" id="ng-php-box">
                 <label>PHP-FPM 端口</label>
                 <input type="number" id="f-php-port" value="${s.php_port}" min="1" max="65535"
                        placeholder="9000">
-                <div class="hint">PHP-FPM 监听的本地端口，默认 9000</div>
+                <div class="hint">默认 9000</div>
               </div>
-            </div>
-
-            <div class="ngs-field">
-              <label>首页文件</label>
-              <div class="ngs-input-btn">
-                <input type="text" id="f-index" value="${esc((s.index || []).join(' '))}"
-                       placeholder="index.html index.htm">
-                <span class="ngs-index-badge" id="f-index-badge"
-                      style="display:${s.php ? 'inline-flex' : 'none'}">index.php</span>
-              </div>
-              <div class="hint">多个用空格分隔，按顺序查找</div>
             </div>
 
             <div class="ngs-field">
@@ -1142,6 +1169,47 @@
                 <span class="track"></span>
               </label>
             </div>
+
+            <!-- 自定义错误页 -->
+            <div class="ngs-switch-row">
+              <span class="txt">
+                自定义 404 页面
+                <span class="sub">页面不存在时显示指定文件</span>
+              </span>
+              <label class="ngs-switch">
+                <input type="checkbox" id="f-e404" ${s.error_404 ? 'checked' : ''}>
+                <span class="track"></span>
+              </label>
+            </div>
+
+            <div class="ngs-err-box" id="ng-e404-box">
+              <div class="ngs-field">
+                <label>404 页面文件</label>
+                <input type="text" id="f-e404-page" value="${esc(s.error_404_page)}"
+                       placeholder="404.html" spellcheck="false">
+                <div class="hint">相对于站点根目录，默认 404.html</div>
+              </div>
+            </div>
+
+            <div class="ngs-switch-row">
+              <span class="txt">
+                自定义 502 页面
+                <span class="sub">后端异常（502/503/504）时显示指定文件</span>
+              </span>
+              <label class="ngs-switch">
+                <input type="checkbox" id="f-e502" ${s.error_502 ? 'checked' : ''}>
+                <span class="track"></span>
+              </label>
+            </div>
+
+            <div class="ngs-err-box" id="ng-e502-box">
+              <div class="ngs-field">
+                <label>502 页面文件</label>
+                <input type="text" id="f-e502-page" value="${esc(s.error_502_page)}"
+                       placeholder="502.html" spellcheck="false">
+                <div class="hint">相对于站点根目录，默认 502.html</div>
+              </div>
+            </div>
           </div>
 
         </div>
@@ -1185,14 +1253,37 @@
       mask.querySelector('#ng-ssl-box').style.display = e.target.checked ? 'flex' : 'none';
     };
 
-    // PHP：展开端口输入，并在首页框旁边亮出 index.php 徽标
+    // PHP：首页框收窄一半 + 端口框滑出 + index.php 真正排到最前面
     mask.querySelector('#f-php').onchange = (e) => {
-      const on = e.target.checked;
-      mask.querySelector('#ng-php-box').style.display = on ? 'flex' : 'none';
-      const badge = mask.querySelector('#f-index-badge');
-      if (badge) badge.style.display = on ? 'inline-flex' : 'none';
-      syncIndexPreview();
+      applyPhpState(e.target.checked);
     };
+
+    /**
+     * 应用 PHP 开关的界面状态。
+     *
+     * 除了布局，还要**真的**把 index.php 写进首页输入框 ——
+     * 之前只显示一个徽标，用户看到框里还是 `index.html index.htm`，
+     * 会以为没生效。
+     */
+    function applyPhpState(on) {
+      const row = mask.querySelector('#ngs-index-row');
+      const box = mask.querySelector('#ng-php-box');
+      const input = mask.querySelector('#f-index');
+      if (row) row.classList.toggle('php-on', on);
+      if (box) box.style.display = on ? 'flex' : 'none';
+
+      if (!input) return;
+      const list = input.value.split(/\s+/).filter(Boolean);
+      const rest = list.filter((x) => x.toLowerCase() !== 'index.php');
+      if (on) {
+        const next = ['index.php', ...rest].join(' ');
+        if (input.value !== next) input.value = next;
+      } else {
+        // 关掉时把 index.php 摘掉，但保留其它项
+        const next = rest.join(' ');
+        if (input.value !== next) input.value = next;
+      }
+    }
 
     // 反向代理：关闭时整块隐藏，也不校验
     mask.querySelector('#f-proxy-on').onchange = (e) => {
@@ -1241,11 +1332,16 @@
 
     // —— 首页预览 ——
 
-    function syncIndexPreview() {
-      const on = mask.querySelector('#f-php').checked;
-      const badge = mask.querySelector('#f-index-badge');
-      if (badge) badge.style.display = on ? 'inline-flex' : 'none';
-    }
+    // —— 自定义错误页 ——
+
+    mask.querySelector('#f-e404').onchange = (e) => {
+      const box = mask.querySelector('#ng-e404-box');
+      if (box) box.classList.toggle('on', e.target.checked);
+    };
+    mask.querySelector('#f-e502').onchange = (e) => {
+      const box = mask.querySelector('#ng-e502-box');
+      if (box) box.classList.toggle('on', e.target.checked);
+    };
 
     // —— 选择目录 ——
 
@@ -1278,6 +1374,13 @@
     // 误点空白处就丢掉已填内容代价太大。只能通过「关闭 / 取消 / 保存」离开。
 
     mask.querySelector('#ng-save').onclick = () => save(site);
+
+    // 打开时按当前 PHP 状态把界面同步好（编辑已有站点时尤其重要）
+    applyPhpState(!!s.php);
+
+    // 错误页输入框按开关状态展开
+    if (s.error_404) mask.querySelector('#ng-e404-box')?.classList.add('on');
+    if (s.error_502) mask.querySelector('#ng-e502-box')?.classList.add('on');
 
     // 新建时自动把焦点给标识输入框
     if (!site) setTimeout(() => mask.querySelector('#f-id').focus(), 50);
@@ -1397,6 +1500,10 @@
       expires_days: Number(g('f-expires')) || 0,
       client_max_body_size: g('f-cmbs'),
       force_https: gc('f-force'),
+      error_404: gc('f-e404'),
+      error_404_page: g('f-e404-page') || '404.html',
+      error_502: gc('f-e502'),
+      error_502_page: g('f-e502-page') || '502.html',
       proxies: proxyRules,
       proxy_headers: gc('f-proxy-h'),
       access_log: g('f-access'),
