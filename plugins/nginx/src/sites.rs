@@ -1,0 +1,1374 @@
+//! 站点管理（虚拟主机）。
+//!
+//! # 目录布局
+//!
+//! ```text
+//! runtime/conf/
+//! ├── nginx.conf              主配置（末尾 include vhost/*.conf）
+//! ├── vhost/
+//! │   ├── example.com.conf    每个站点一个文件
+//! │   └── test.local.conf
+//! ├── cert/
+//! │   └── example.com/
+//! │       ├── fullchain.pem
+//! │       └── privkey.pem
+//! └── rewrite/
+//!     └── example.com.conf    伪静态规则
+//! ```
+//!
+//! # 为什么一个站点一个文件
+//!
+//! 主配置末尾 `include vhost/*.conf`，新增/修改站点只动自己的文件，
+//! 不会因为一次写入失败把其它站点一起弄坏。宝塔也是这个思路。
+//!
+//! # 元数据
+//!
+//! Nginx 的 conf 是纯文本，没有地方存「站点标题」「创建时间」这类信息。
+//! 所以另存一份 `<站点>.json` 到 vhost 目录旁边，conf 从它生成。
+//! 这样页面读到的是结构化数据，不用去解析 conf 文本。
+
+use std::path::PathBuf;
+
+use cezero_plugin_abi::Outcome;
+
+use crate::{config_path, json_escape, log, run_nginx, runtime_dir, set_setting};
+
+/* ============================ 数据模型 ============================ */
+
+/// 一个站点的完整配置。
+///
+/// 字段全部可选/有默认值，方便从 JSON 反序列化时容忍缺字段。
+#[derive(Debug, Clone)]
+pub struct Site {
+    /// 站点标识，也是 conf 文件名（不含扩展名）。
+    ///
+    /// 用主域名，比如 `example.com`。改名等于删旧建新。
+    pub id: String,
+    /// 备注名，显示在列表里。空则用 `id`。
+    pub name: String,
+    /// 是否启用（停用 = 文件改名为 `.conf.disabled`）
+    pub enabled: bool,
+    /// 绑定的域名，第一个是主域名
+    pub domains: Vec<String>,
+    /// 监听端口
+    pub port: u16,
+    /// 是否同时监听 443
+    pub ssl: bool,
+    /// 站点根目录
+    pub root: String,
+    /// 首页文件顺序
+    pub index: Vec<String>,
+    /// 伪静态规则名（空 = 不启用）
+    pub rewrite: String,
+    /// 是否开启 gzip
+    pub gzip: bool,
+    /// 静态资源缓存天数（0 = 不设置）
+    pub expires_days: u32,
+    /// 客户端最大上传体积（如 `50m`，空 = 不设置）
+    pub client_max_body_size: String,
+    /// 强制 HTTPS
+    pub force_https: bool,
+    /// 反代目标（空 = 纯静态站）
+    pub proxy_pass: String,
+    /// 反代时是否转发真实 IP 头
+    pub proxy_headers: bool,
+    /// 访问日志路径（空 = 用默认）
+    pub access_log: String,
+    /// 错误日志路径（空 = 用默认）
+    pub error_log: String,
+    /// 证书文件路径（相对 runtime/conf 或绝对路径）
+    pub ssl_cert: String,
+    /// 私钥文件路径
+    pub ssl_key: String,
+    /// 创建时间（Unix 秒，字符串形式方便直接塞 JSON）
+    pub created_at: String,
+    /// 备注
+    pub remark: String,
+}
+
+impl Site {
+    /// 从 JSON 文本解析。
+    ///
+    /// 手写解析器：插件不能依赖 serde（会增加 DLL 体积和编译时间），
+    /// 而且这里的结构很简单，没必要上完整 JSON 库。
+    pub fn from_json(text: &str) -> Result<Self, String> {
+        let v = crate::json::parse(text)?;
+        let obj = v.as_object().ok_or("站点数据必须是 JSON 对象")?;
+
+        let id = obj
+            .get("id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if id.is_empty() {
+            return Err("缺少站点标识 id".into());
+        }
+
+        Ok(Self {
+            id,
+            name: obj.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            enabled: obj.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true),
+            domains: obj
+                .get("domains")
+                .and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str())
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default(),
+            port: obj
+                .get("port")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(80)
+                .clamp(1, 65535) as u16,
+            ssl: obj.get("ssl").and_then(|v| v.as_bool()).unwrap_or(false),
+            root: obj.get("root").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            index: obj
+                .get("index")
+                .and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str())
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect()
+                })
+                .unwrap_or_else(|| vec!["index.html".into(), "index.htm".into()]),
+            rewrite: obj.get("rewrite").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            gzip: obj.get("gzip").and_then(|v| v.as_bool()).unwrap_or(true),
+            expires_days: obj
+                .get("expires_days")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(30) as u32,
+            client_max_body_size: obj
+                .get("client_max_body_size")
+                .and_then(|v| v.as_str())
+                .unwrap_or("50m")
+                .to_string(),
+            force_https: obj.get("force_https").and_then(|v| v.as_bool()).unwrap_or(false),
+            proxy_pass: obj.get("proxy_pass").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            proxy_headers: obj
+                .get("proxy_headers")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true),
+            access_log: obj.get("access_log").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            error_log: obj.get("error_log").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            ssl_cert: obj.get("ssl_cert").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            ssl_key: obj.get("ssl_key").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            created_at: obj
+                .get("created_at")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
+            remark: obj.get("remark").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+        })
+    }
+
+    /// 序列化成 JSON（单行）。
+    pub fn to_json(&self) -> String {
+        let domains = self
+            .domains
+            .iter()
+            .map(|d| format!("\"{}\"", json_escape(d)))
+            .collect::<Vec<_>>()
+            .join(",");
+        let index = self
+            .index
+            .iter()
+            .map(|d| format!("\"{}\"", json_escape(d)))
+            .collect::<Vec<_>>()
+            .join(",");
+
+        format!(
+            concat!(
+                "{{",
+                "\"id\":\"{id}\",",
+                "\"name\":\"{name}\",",
+                "\"enabled\":{enabled},",
+                "\"domains\":[{domains}],",
+                "\"port\":{port},",
+                "\"ssl\":{ssl},",
+                "\"root\":\"{root}\",",
+                "\"index\":[{index}],",
+                "\"rewrite\":\"{rewrite}\",",
+                "\"gzip\":{gzip},",
+                "\"expires_days\":{expires},",
+                "\"client_max_body_size\":\"{cmbs}\",",
+                "\"force_https\":{force_https},",
+                "\"proxy_pass\":\"{proxy}\",",
+                "\"proxy_headers\":{proxy_headers},",
+                "\"access_log\":\"{access_log}\",",
+                "\"error_log\":\"{error_log}\",",
+                "\"ssl_cert\":\"{ssl_cert}\",",
+                "\"ssl_key\":\"{ssl_key}\",",
+                "\"created_at\":\"{created_at}\",",
+                "\"remark\":\"{remark}\"",
+                "}}"
+            ),
+            id = json_escape(&self.id),
+            name = json_escape(&self.name),
+            enabled = self.enabled,
+            domains = domains,
+            port = self.port,
+            ssl = self.ssl,
+            root = json_escape(&self.root),
+            index = index,
+            rewrite = json_escape(&self.rewrite),
+            gzip = self.gzip,
+            expires = self.expires_days,
+            cmbs = json_escape(&self.client_max_body_size),
+            force_https = self.force_https,
+            proxy = json_escape(&self.proxy_pass),
+            proxy_headers = self.proxy_headers,
+            access_log = json_escape(&self.access_log),
+            error_log = json_escape(&self.error_log),
+            ssl_cert = json_escape(&self.ssl_cert),
+            ssl_key = json_escape(&self.ssl_key),
+            created_at = json_escape(&self.created_at),
+            remark = json_escape(&self.remark),
+        )
+    }
+
+    /// 主域名（`domains` 的第一个），列表里用它排序。
+    pub fn primary_domain(&self) -> &str {
+        self.domains.first().map(|s| s.as_str()).unwrap_or(&self.id)
+    }
+
+    /// 显示名：有备注名用备注名，否则主域名。
+    pub fn display_name(&self) -> &str {
+        if self.name.is_empty() {
+            self.primary_domain()
+        } else {
+            &self.name
+        }
+    }
+}
+
+/* ============================ 路径 ============================ */
+
+/// `runtime/conf/vhost` 目录。
+pub fn vhost_dir() -> Option<PathBuf> {
+    Some(runtime_dir()?.join("conf").join("vhost"))
+}
+
+/// `runtime/conf/cert` 目录。
+pub fn cert_dir() -> Option<PathBuf> {
+    Some(runtime_dir()?.join("conf").join("cert"))
+}
+
+/// `runtime/conf/rewrite` 目录。
+pub fn rewrite_dir() -> Option<PathBuf> {
+    Some(runtime_dir()?.join("conf").join("rewrite"))
+}
+
+/// 站点 conf 路径。`enabled = false` 时加 `.disabled` 后缀。
+fn site_conf_path(id: &str, enabled: bool) -> Option<PathBuf> {
+    let name = if enabled {
+        format!("{id}.conf")
+    } else {
+        format!("{id}.conf.disabled")
+    };
+    Some(vhost_dir()?.join(name))
+}
+
+/// 站点元数据 JSON 路径。
+fn site_meta_path(id: &str) -> Option<PathBuf> {
+    Some(vhost_dir()?.join(format!("{id}.json")))
+}
+
+/// 确保站点相关目录存在。
+pub fn ensure_dirs() -> Result<(), String> {
+    for dir in [vhost_dir(), cert_dir(), rewrite_dir()] {
+        let Some(d) = dir else {
+            return Err("无法确定运行时目录".into());
+        };
+        std::fs::create_dir_all(&d).map_err(|e| format!("创建目录 {} 失败: {e}", d.display()))?;
+    }
+    Ok(())
+}
+
+/* ============================ 校验 ============================ */
+
+/// 站点标识是否合法。
+///
+/// 只允许域名安全字符：字母、数字、点、横线、下划线。
+/// 这样既能当文件名，也不会出现路径穿越。
+pub fn validate_id(id: &str) -> Result<(), String> {
+    if id.is_empty() {
+        return Err("站点标识不能为空".into());
+    }
+    if id.len() > 100 {
+        return Err("站点标识过长（最多 100 字符）".into());
+    }
+    if !id
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_')
+    {
+        return Err("站点标识只能包含字母、数字、点、横线、下划线".into());
+    }
+    if id.starts_with('.') || id.ends_with('.') {
+        return Err("站点标识不能以点开头或结尾".into());
+    }
+    Ok(())
+}
+
+/// 域名是否合法（宽松校验：允许通配符 `*.`）。
+pub fn validate_domain(d: &str) -> Result<(), String> {
+    if d.is_empty() {
+        return Err("域名不能为空".into());
+    }
+    if d.len() > 253 {
+        return Err(format!("域名过长: {d}"));
+    }
+    let body = d.strip_prefix("*.").unwrap_or(d);
+    if body.is_empty() {
+        return Err("域名不能只有通配符".into());
+    }
+    if !body
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_')
+    {
+        return Err(format!("域名含非法字符: {d}"));
+    }
+    Ok(())
+}
+
+/* ============================ 读写 ============================ */
+
+/// 列出所有站点（含停用的）。
+///
+/// 以 vhost 目录下的 `.json` 为准 —— conf 可能是手工改的，
+/// 但元数据是面板写的，更能代表「面板认为有哪些站点」。
+pub fn list_sites() -> Result<Vec<Site>, String> {
+    let Some(dir) = vhost_dir() else {
+        return Err("无法确定站点目录".into());
+    };
+    if !dir.is_dir() {
+        return Ok(Vec::new());
+    }
+
+    let mut out = Vec::new();
+    let entries = std::fs::read_dir(&dir).map_err(|e| format!("读取站点目录失败: {e}"))?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        match Site::from_json(&text) {
+            Ok(site) => out.push(site),
+            Err(e) => log(
+                "warn",
+                &format!("站点元数据损坏，跳过 {}: {e}", path.display()),
+            ),
+        }
+    }
+
+    out.sort_by(|a, b| a.primary_domain().cmp(b.primary_domain()));
+    Ok(out)
+}
+
+/// 读单个站点。
+pub fn load_site(id: &str) -> Result<Site, String> {
+    validate_id(id)?;
+    let path = site_meta_path(id).ok_or("无法确定站点路径")?;
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| format!("站点 {id} 不存在或无法读取: {e}"))?;
+    Site::from_json(&text)
+}
+
+/// 保存站点：写元数据 + 生成 conf。
+///
+/// 顺序很重要：先写 conf（内容错了 Nginx 会报错），
+/// 再写元数据（元数据是「面板认为的真相」）。反过来的话，
+/// conf 写失败会导致元数据和实际配置不一致。
+pub fn save_site(site: &Site) -> Result<(), String> {
+    validate_id(&site.id)?;
+    if site.domains.is_empty() {
+        return Err("至少要填一个域名".into());
+    }
+    for d in &site.domains {
+        validate_domain(d)?;
+    }
+    if site.root.trim().is_empty() {
+        return Err("站点根目录不能为空".into());
+    }
+    ensure_dirs()?;
+
+    // 1. 生成并写入 conf
+    let conf = render_conf(site);
+    let conf_path = site_conf_path(&site.id, site.enabled).ok_or("无法确定配置路径")?;
+
+    // 如果启用状态变了，先把旧文件删掉（避免 .conf 和 .conf.disabled 并存）
+    let other = site_conf_path(&site.id, !site.enabled);
+    if let Some(p) = other {
+        let _ = std::fs::remove_file(p);
+    }
+
+    std::fs::write(&conf_path, conf.as_bytes())
+        .map_err(|e| format!("写入 {} 失败: {e}", conf_path.display()))?;
+
+    // 2. 写元数据
+    let meta = site_meta_path(&site.id).ok_or("无法确定元数据路径")?;
+    std::fs::write(&meta, site.to_json().as_bytes())
+        .map_err(|e| format!("写入 {} 失败: {e}", meta.display()))?;
+
+    // 3. 伪静态规则（有就写，没有就删旧的）
+    let rewrite_path = rewrite_dir().map(|d| d.join(format!("{}.conf", site.id)));
+    if let Some(p) = rewrite_path {
+        if site.rewrite.trim().is_empty() {
+            let _ = std::fs::remove_file(&p);
+        } else if let Some(body) = rewrite_body(&site.rewrite) {
+            let _ = std::fs::write(&p, body.as_bytes());
+        }
+    }
+
+    log("info", &format!("站点 {} 已保存", site.id));
+    Ok(())
+}
+
+/// 删除站点：conf + 元数据 + 伪静态 + 证书目录。
+///
+/// **不动站点根目录** —— 那是用户的数据，删了找不回来。
+pub fn delete_site(id: &str) -> Result<(), String> {
+    validate_id(id)?;
+    let mut removed = 0;
+
+    for enabled in [true, false] {
+        if let Some(p) = site_conf_path(id, enabled) {
+            if p.is_file() && std::fs::remove_file(&p).is_ok() {
+                removed += 1;
+            }
+        }
+    }
+    if let Some(p) = site_meta_path(id) {
+        if p.is_file() && std::fs::remove_file(&p).is_ok() {
+            removed += 1;
+        }
+    }
+    if let Some(p) = rewrite_dir().map(|d| d.join(format!("{id}.conf"))) {
+        let _ = std::fs::remove_file(p);
+    }
+    if let Some(p) = cert_dir().map(|d| d.join(id)) {
+        if p.is_dir() {
+            let _ = std::fs::remove_dir_all(p);
+        }
+    }
+
+    if removed == 0 {
+        return Err(format!("站点 {id} 不存在"));
+    }
+    log("info", &format!("站点 {id} 已删除"));
+    Ok(())
+}
+
+/// 启用/停用站点。
+pub fn toggle_site(id: &str, enabled: bool) -> Result<(), String> {
+    let mut site = load_site(id)?;
+    if site.enabled == enabled {
+        return Ok(());
+    }
+    site.enabled = enabled;
+    save_site(&site)
+}
+
+/* ============================ 证书 ============================ */
+
+/// 写入证书文件，返回相对 `runtime/conf` 的路径。
+///
+/// 用相对路径的好处：整个 runtime 目录搬走也能用，不会因为
+/// 盘符或父目录变化失效。
+pub fn write_cert(id: &str, cert_pem: &str, key_pem: &str) -> Result<(String, String), String> {
+    validate_id(id)?;
+    if cert_pem.trim().is_empty() || key_pem.trim().is_empty() {
+        return Err("证书和私钥都不能为空".into());
+    }
+    if !cert_pem.contains("BEGIN CERTIFICATE") {
+        return Err("证书内容看起来不是 PEM 格式（缺少 BEGIN CERTIFICATE）".into());
+    }
+    if !key_pem.contains("PRIVATE KEY") {
+        return Err("私钥内容看起来不是 PEM 格式（缺少 PRIVATE KEY）".into());
+    }
+
+    let base = cert_dir().ok_or("无法确定证书目录")?;
+    let dir = base.join(id);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("创建证书目录失败: {e}"))?;
+
+    let cert_path = dir.join("fullchain.pem");
+    let key_path = dir.join("privkey.pem");
+    std::fs::write(&cert_path, cert_pem.as_bytes()).map_err(|e| format!("写入证书失败: {e}"))?;
+    std::fs::write(&key_path, key_pem.as_bytes()).map_err(|e| format!("写入私钥失败: {e}"))?;
+
+    // 私钥收紧权限（Windows 上靠 ACL，这里尽力而为）
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600));
+    }
+
+    log("info", &format!("站点 {id} 证书已写入"));
+    Ok((
+        format!("cert/{id}/fullchain.pem"),
+        format!("cert/{id}/privkey.pem"),
+    ))
+}
+
+/* ============================ conf 生成 ============================ */
+
+/// 生成站点 conf。
+///
+/// 结构参照宝塔的站点配置：监听 → 域名 → 根目录 → SSL →
+/// 错误页 → 伪静态 → 安全规则 → 静态缓存 → 日志。
+///
+/// 不照抄宝塔的部分：`bt-stop.html`、`Monitor-Config`、
+/// `syslog` 上报 —— 那些依赖宝塔自己的面板服务，我们不需要。
+pub fn render_conf(site: &Site) -> String {
+    let mut out = String::with_capacity(2048);
+
+    out.push_str("# 由辞零面版 Nginx 插件生成\n");
+    out.push_str(&format!("# 站点: {}\n", site.primary_domain()));
+    if !site.remark.is_empty() {
+        out.push_str(&format!("# 备注: {}\n", site.remark.replace('\n', " ")));
+    }
+    out.push_str("# 手工修改会在下次保存时被覆盖\n\n");
+
+    out.push_str("server {\n");
+
+    // —— 监听 ——
+    out.push_str(&format!("    listen {};\n", site.port));
+    if site.ssl {
+        out.push_str(&format!("    listen {} ssl;\n", 443));
+        out.push_str("    http2 on;\n");
+    }
+
+    // —— 域名 ——
+    let domains = site
+        .domains
+        .iter()
+        .map(|d| d.as_str())
+        .collect::<Vec<_>>()
+        .join(" ");
+    out.push_str(&format!("    server_name {domains};\n"));
+
+    // —— 根目录 / 首页 ——
+    out.push_str(&format!("    root {};\n", site.root.replace('\\', "/")));
+    if !site.index.is_empty() {
+        out.push_str(&format!("    index {};\n", site.index.join(" ")));
+    }
+
+    // —— 上传体积 ——
+    if !site.client_max_body_size.trim().is_empty() {
+        out.push_str(&format!(
+            "    client_max_body_size {};\n",
+            site.client_max_body_size.trim()
+        ));
+    }
+
+    // —— SSL ——
+    if site.ssl {
+        out.push('\n');
+        out.push_str("    # SSL\n");
+        let cert = normalize_conf_path(&site.ssl_cert);
+        let key = normalize_conf_path(&site.ssl_key);
+        out.push_str(&format!("    ssl_certificate     {cert};\n"));
+        out.push_str(&format!("    ssl_certificate_key {key};\n"));
+        out.push_str("    ssl_protocols TLSv1.2 TLSv1.3;\n");
+        out.push_str(
+            "    ssl_ciphers EECDH+CHACHA20:EECDH+AES128:RSA+AES128:EECDH+AES256:RSA+AES256:!MD5;\n",
+        );
+        out.push_str("    ssl_prefer_server_ciphers on;\n");
+        out.push_str("    ssl_session_tickets on;\n");
+        out.push_str("    ssl_session_cache shared:SSL:10m;\n");
+        out.push_str("    ssl_session_timeout 10m;\n");
+        out.push_str("    add_header Strict-Transport-Security \"max-age=31536000\";\n");
+        out.push_str("    error_page 497 https://$host$request_uri;\n");
+    }
+
+    // —— 强制 HTTPS ——
+    if site.force_https && site.ssl {
+        out.push('\n');
+        out.push_str("    # 强制 HTTPS\n");
+        out.push_str("    if ($scheme = http) {\n");
+        out.push_str("        return 301 https://$host$request_uri;\n");
+        out.push_str("    }\n");
+    }
+
+    // —— 错误页 ——
+    out.push('\n');
+    out.push_str("    # 错误页\n");
+    out.push_str("    error_page 404 /404.html;\n");
+
+    // —— 伪静态 ——
+    if !site.rewrite.trim().is_empty() {
+        out.push('\n');
+        out.push_str(&format!("    # 伪静态: {}\n", site.rewrite));
+        out.push_str(&format!("    include rewrite/{}.conf;\n", site.id));
+    }
+
+    // —— 敏感文件/目录防护 ——
+    out.push('\n');
+    out.push_str("    # 禁止访问敏感文件\n");
+    out.push_str(
+        "    location ~* (\\.user.ini|\\.htaccess|\\.htpasswd|\\.env.*|\\.git.*|\\.DS_Store|\\.sql(\\.gz)?)$ {\n",
+    );
+    out.push_str("        return 404;\n");
+    out.push_str("    }\n");
+    out.push_str("\n    # 禁止访问敏感目录\n");
+    out.push_str(
+        "    location ~* /(\\.git|\\.svn|\\.idea|\\.vscode|node_modules)/ {\n",
+    );
+    out.push_str("        return 404;\n");
+    out.push_str("    }\n");
+
+    // —— 主 location：反代 or 静态 ——
+    out.push('\n');
+    if !site.proxy_pass.trim().is_empty() {
+        out.push_str("    # 反向代理\n");
+        out.push_str("    location / {\n");
+        out.push_str(&format!("        proxy_pass {};\n", site.proxy_pass.trim()));
+        if site.proxy_headers {
+            out.push_str("        proxy_set_header Host $host;\n");
+            out.push_str("        proxy_set_header X-Real-IP $remote_addr;\n");
+            out.push_str(
+                "        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n",
+            );
+            out.push_str("        proxy_set_header X-Forwarded-Proto $scheme;\n");
+        }
+        out.push_str("        proxy_http_version 1.1;\n");
+        out.push_str("        proxy_set_header Upgrade $http_upgrade;\n");
+        out.push_str("        proxy_set_header Connection \"upgrade\";\n");
+        out.push_str("    }\n");
+    } else {
+        out.push_str("    location / {\n");
+        out.push_str("        try_files $uri $uri/ /index.html;\n");
+        out.push_str("    }\n");
+    }
+
+    // —— 静态资源缓存 ——
+    if site.expires_days > 0 {
+        out.push('\n');
+        out.push_str(&format!(
+            "    # 静态资源缓存 {} 天\n",
+            site.expires_days
+        ));
+        out.push_str("    location ~* \\.(gif|jpg|jpeg|png|bmp|webp|svg|ico|swf)$ {\n");
+        out.push_str(&format!("        expires {}d;\n", site.expires_days));
+        out.push_str("        access_log off;\n");
+        out.push_str("    }\n");
+        out.push_str("    location ~* \\.(js|css)$ {\n");
+        out.push_str("        expires 12h;\n");
+        out.push_str("        access_log off;\n");
+        out.push_str("    }\n");
+    }
+
+    // —— gzip ——
+    if site.gzip {
+        out.push('\n');
+        out.push_str("    # gzip\n");
+        out.push_str("    gzip on;\n");
+        out.push_str("    gzip_min_length 1k;\n");
+        out.push_str("    gzip_comp_level 5;\n");
+        out.push_str("    gzip_types text/plain text/css application/json application/javascript text/xml application/xml image/svg+xml;\n");
+        out.push_str("    gzip_vary on;\n");
+    }
+
+    // —— 日志 ——
+    out.push('\n');
+    let access = if site.access_log.trim().is_empty() {
+        default_log_path(&site.id, "access")
+    } else {
+        site.access_log.replace('\\', "/")
+    };
+    let error = if site.error_log.trim().is_empty() {
+        default_log_path(&site.id, "error")
+    } else {
+        site.error_log.replace('\\', "/")
+    };
+    out.push_str(&format!("    access_log {access};\n"));
+    out.push_str(&format!("    error_log {error};\n"));
+
+    out.push_str("}\n");
+    out
+}
+
+/// 默认日志路径：`logs/<站点>.<类型>.log`。
+///
+/// Nginx 用相对路径时是相对 `runtime/` 的（因为工作目录设在那里），
+/// 所以写 `logs/...` 就能落到 `runtime/logs/`。
+fn default_log_path(id: &str, kind: &str) -> String {
+    format!("logs/{id}.{kind}.log")
+}
+
+/// 把用户填的路径规范成 Nginx 认的形式。
+///
+/// - 绝对路径（`C:\...` 或 `/...`）→ 反斜杠转正斜杠
+/// - 相对路径 → 相对 `runtime/conf`，因为 conf 里的 include
+///   和证书路径都是相对 conf 目录的
+fn normalize_conf_path(p: &str) -> String {
+    let s = p.trim().replace('\\', "/");
+    if s.is_empty() {
+        return String::new();
+    }
+    s
+}
+
+/// 内置伪静态规则。
+///
+/// 只放最常用的几个，够用就行 —— 用户可以自己在
+/// `runtime/conf/rewrite/<站点>.conf` 里改。
+fn rewrite_body(name: &str) -> Option<String> {
+    let body = match name {
+        "wordpress" => {
+            r#"# WordPress 伪静态
+location / {
+    try_files $uri $uri/ /index.php?$args;
+}
+"#
+        }
+        "laravel" => {
+            r#"# Laravel 伪静态
+location / {
+    try_files $uri $uri/ /index.php?$query_string;
+}
+"#
+        }
+        "thinkphp" => {
+            r#"# ThinkPHP 伪静态
+location / {
+    if (!-e $request_filename) {
+        rewrite ^(.*)$ /index.php?s=$1 last;
+    }
+}
+"#
+        }
+        "vue" => {
+            r#"# Vue / React SPA 伪静态
+location / {
+    try_files $uri $uri/ /index.html;
+}
+"#
+        }
+        "none" | "" => return None,
+        _ => return None,
+    };
+    Some(body.to_string())
+}
+
+/* ============================ 主配置改造 ============================ */
+
+/// 主配置里站点 include 那一行的标记。
+///
+/// 用注释包起来，方便识别和替换；用户手工删了也能重新加回去。
+const INCLUDE_BEGIN: &str = "# >>> 站点配置（由面板管理，请勿删除本行）";
+const INCLUDE_END: &str = "# <<< 站点配置";
+
+/// 确保主配置末尾 include 了 `vhost/*.conf`。
+///
+/// 只做一次：已经有标记就不重复插入。返回是否做了修改。
+pub fn ensure_main_include() -> Result<bool, String> {
+    let path = config_path().ok_or("无法确定主配置路径")?;
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("读取主配置失败: {e}"))?;
+
+    if text.contains(INCLUDE_BEGIN) {
+        return Ok(false);
+    }
+
+    // 在 http {} 块结束前插入。
+    //
+    // 直接追加到文件末尾是错的 —— 那会跑到 http 块外面。
+    // 这里用括号计数找 http 块的闭合位置。
+    let Some(insert_at) = find_http_close(&text) else {
+        return Err("主配置里找不到 http { } 块".into());
+    };
+
+    let block = format!(
+        "\n    {INCLUDE_BEGIN}\n    include vhost/*.conf;\n    {INCLUDE_END}\n"
+    );
+
+    let mut out = String::with_capacity(text.len() + block.len());
+    out.push_str(&text[..insert_at]);
+    out.push_str(&block);
+    out.push_str(&text[insert_at..]);
+
+    // 备份一次
+    let bak = path.with_extension("conf.bak");
+    let _ = std::fs::write(&bak, text.as_bytes());
+
+    std::fs::write(&path, out.as_bytes()).map_err(|e| format!("写入主配置失败: {e}"))?;
+    log("info", "主配置已加入站点 include");
+    Ok(true)
+}
+
+/// 找 `http {` 块闭合大括号的位置。
+///
+/// 分两步：先找到顶层的 `http` 块起点，再从那里开始配对括号。
+/// 这样不会被 `events { }` 或 `stream { }` 的深度影响。
+///
+/// 需要一个能跳过注释和引号的小扫描器：注释里的 `}` 不算数，
+/// 字符串里的 `}` 也不算数。
+fn find_http_close(text: &str) -> Option<usize> {
+    let open = find_http_open(text)?;
+    close_of_block(text, open)
+}
+
+/// 找顶层 `http` 块的 `{` 位置。
+///
+/// 「顶层」= 当前深度为 0。这样 `stream { }` 里的同名块不会被误认。
+fn find_http_open(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut i = 0usize;
+    let mut depth = 0i32;
+    let mut in_comment = false;
+    let mut in_quote: Option<u8> = None;
+    // 上一个非空白 token 的起点，用来判断 `{` 前面是不是 http
+    let mut last_word_start = 0usize;
+    let mut last_word_end = 0usize;
+
+    while i < bytes.len() {
+        let c = bytes[i];
+
+        if in_comment {
+            if c == b'\n' {
+                in_comment = false;
+            }
+            i += 1;
+            continue;
+        }
+        if let Some(q) = in_quote {
+            if c == b'\\' {
+                i += 2;
+                continue;
+            }
+            if c == q {
+                in_quote = None;
+            }
+            i += 1;
+            continue;
+        }
+
+        match c {
+            b'#' => in_comment = true,
+            b'"' | b'\'' => in_quote = Some(c),
+            b'{' => {
+                if depth == 0 {
+                    let word = text[last_word_start..last_word_end].trim();
+                    if word == "http" {
+                        return Some(i);
+                    }
+                }
+                depth += 1;
+            }
+            b'}' => depth -= 1,
+            c if c.is_ascii_alphabetic() || c == b'_' => {
+                last_word_start = i;
+                while i < bytes.len()
+                    && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_')
+                {
+                    i += 1;
+                }
+                last_word_end = i;
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+/// 从 `open`（指向 `{`）开始，返回配对 `}` 的位置。
+fn close_of_block(text: &str, open: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut i = open;
+    let mut depth = 0i32;
+    let mut in_comment = false;
+    let mut in_quote: Option<u8> = None;
+
+    while i < bytes.len() {
+        let c = bytes[i];
+
+        if in_comment {
+            if c == b'\n' {
+                in_comment = false;
+            }
+            i += 1;
+            continue;
+        }
+        if let Some(q) = in_quote {
+            if c == b'\\' {
+                i += 2;
+                continue;
+            }
+            if c == q {
+                in_quote = None;
+            }
+            i += 1;
+            continue;
+        }
+
+        match c {
+            b'#' => in_comment = true,
+            b'"' | b'\'' => in_quote = Some(c),
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+/* ============================ 动作层 ============================ */
+
+/// `sites_list`：返回所有站点。
+pub fn action_list() -> Outcome {
+    match list_sites() {
+        Ok(sites) => {
+            let items = sites
+                .iter()
+                .map(|s| {
+                    // 列表里带上显示名，页面不用自己算
+                    format!(
+                        "{},\"display\":\"{}\"}}",
+                        s.to_json().trim_end_matches('}'),
+                        json_escape(s.display_name())
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            Outcome::ok_owned(format!("{{\"ok\":true,\"sites\":[{items}]}}"))
+        }
+        Err(e) => Outcome::ok_owned(format!(
+            "{{\"ok\":false,\"error\":\"{}\"}}",
+            json_escape(&e)
+        )),
+    }
+}
+
+/// `sites_get`：读单个站点。参数走设置 `__site_id`。
+pub fn action_get() -> Outcome {
+    let Some(id) = crate::get_setting("__site_id") else {
+        return Outcome::ok_owned("{\"ok\":false,\"error\":\"缺少站点标识\"}".into());
+    };
+    match load_site(&id) {
+        Ok(site) => Outcome::ok_owned(format!("{{\"ok\":true,\"site\":{}}}", site.to_json())),
+        Err(e) => Outcome::ok_owned(format!(
+            "{{\"ok\":false,\"error\":\"{}\"}}",
+            json_escape(&e)
+        )),
+    }
+}
+
+/// `sites_save`：新建或更新。数据走设置 `__site`。
+pub fn action_save() -> Outcome {
+    let Some(raw) = crate::get_setting("__site") else {
+        return Outcome::ok_owned("{\"ok\":false,\"error\":\"没有待保存的站点数据\"}".into());
+    };
+    let _ = set_setting("__site", "");
+
+    let mut site = match Site::from_json(&raw) {
+        Ok(s) => s,
+        Err(e) => {
+            return Outcome::ok_owned(format!(
+                "{{\"ok\":false,\"error\":\"{}\"}}",
+                json_escape(&e)
+            ))
+        }
+    };
+
+    // 新建时补创建时间
+    if site.created_at.is_empty() {
+        site.created_at = crate::now_unix_string();
+    }
+
+    // 没填证书路径但站点开了 SSL：自动用上传的证书
+    if site.ssl && site.ssl_cert.trim().is_empty() {
+        if let Some(pair) = crate::take_pending_cert(&site.id) {
+            match write_cert(&site.id, &pair.0, &pair.1) {
+                Ok((c, k)) => {
+                    site.ssl_cert = c;
+                    site.ssl_key = k;
+                }
+                Err(e) => {
+                    return Outcome::ok_owned(format!(
+                        "{{\"ok\":false,\"error\":\"{}\"}}",
+                        json_escape(&e)
+                    ))
+                }
+            }
+        } else {
+            return Outcome::ok_owned(
+                "{\"ok\":false,\"error\":\"开启了 HTTPS 但没有证书，请上传证书\"}".into(),
+            );
+        }
+    }
+
+    match save_site(&site) {
+        Ok(()) => {
+            // 改完立刻校验语法，把错误当场告诉用户
+            let (valid, detail) = check_config();
+            Outcome::ok_owned(format!(
+                "{{\"ok\":true,\"id\":\"{}\",\"valid\":{},\"detail\":\"{}\"}}",
+                json_escape(&site.id),
+                valid,
+                json_escape(&detail)
+            ))
+        }
+        Err(e) => Outcome::ok_owned(format!(
+            "{{\"ok\":false,\"error\":\"{}\"}}",
+            json_escape(&e)
+        )),
+    }
+}
+
+/// `sites_delete`：删除站点。参数走设置 `__site_id`。
+pub fn action_delete() -> Outcome {
+    let Some(id) = crate::get_setting("__site_id") else {
+        return Outcome::ok_owned("{\"ok\":false,\"error\":\"缺少站点标识\"}".into());
+    };
+    match delete_site(&id) {
+        Ok(()) => Outcome::ok_owned(format!(
+            "{{\"ok\":true,\"id\":\"{}\"}}",
+            json_escape(&id)
+        )),
+        Err(e) => Outcome::ok_owned(format!(
+            "{{\"ok\":false,\"error\":\"{}\"}}",
+            json_escape(&e)
+        )),
+    }
+}
+
+/// `sites_toggle`：启用/停用。参数走设置 `__site_id` + `__enabled`。
+pub fn action_toggle() -> Outcome {
+    let Some(id) = crate::get_setting("__site_id") else {
+        return Outcome::ok_owned("{\"ok\":false,\"error\":\"缺少站点标识\"}".into());
+    };
+    let enabled = crate::get_setting("__enabled")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(true);
+
+    match toggle_site(&id, enabled) {
+        Ok(()) => {
+            let (valid, detail) = check_config();
+            Outcome::ok_owned(format!(
+                "{{\"ok\":true,\"id\":\"{}\",\"enabled\":{},\"valid\":{},\"detail\":\"{}\"}}",
+                json_escape(&id),
+                enabled,
+                valid,
+                json_escape(&detail)
+            ))
+        }
+        Err(e) => Outcome::ok_owned(format!(
+            "{{\"ok\":false,\"error\":\"{}\"}}",
+            json_escape(&e)
+        )),
+    }
+}
+
+/// `sites_cert`：上传证书。内容走设置 `__cert` / `__key`。
+///
+/// 两条路径：
+/// - 站点已存在 → 立刻写入并更新它的配置
+/// - 站点还不存在（正在新建）→ 先暂存，等 `sites_save` 时一起写
+pub fn action_cert() -> Outcome {
+    let Some(id) = crate::get_setting("__site_id") else {
+        return Outcome::ok_owned("{\"ok\":false,\"error\":\"缺少站点标识\"}".into());
+    };
+    let cert = crate::get_setting("__cert").unwrap_or_default();
+    let key = crate::get_setting("__key").unwrap_or_default();
+
+    // 清掉，避免下次误用
+    let _ = set_setting("__cert", "");
+    let _ = set_setting("__key", "");
+
+    if cert.trim().is_empty() || key.trim().is_empty() {
+        return Outcome::ok_owned(
+            "{\"ok\":false,\"error\":\"证书和私钥都不能为空\"}".into(),
+        );
+    }
+
+    // 站点已存在：直接落盘并回写路径
+    if load_site(&id).is_ok() {
+        return match write_cert(&id, &cert, &key) {
+            Ok((c, k)) => {
+                if let Ok(mut site) = load_site(&id) {
+                    site.ssl = true;
+                    site.ssl_cert = c.clone();
+                    site.ssl_key = k.clone();
+                    let _ = save_site(&site);
+                }
+                Outcome::ok_owned(format!(
+                    "{{\"ok\":true,\"stored\":true,\"cert\":\"{}\",\"key\":\"{}\"}}",
+                    json_escape(&c),
+                    json_escape(&k)
+                ))
+            }
+            Err(e) => Outcome::ok_owned(format!(
+                "{{\"ok\":false,\"error\":\"{}\"}}",
+                json_escape(&e)
+            )),
+        };
+    }
+
+    // 站点还没保存：暂存，等 sites_save 时一起处理
+    crate::stash_cert(&id, &cert, &key);
+    log("info", &format!("站点 {id} 证书已暂存，保存站点时写入"));
+    Outcome::ok_owned(format!(
+        "{{\"ok\":true,\"stored\":false,\"pending\":true,\"id\":\"{}\"}}",
+        json_escape(&id)
+    ))
+}
+
+/// `sites_init`：初始化目录结构 + 主配置 include。
+pub fn action_init() -> Outcome {
+    if let Err(e) = ensure_dirs() {
+        return Outcome::ok_owned(format!(
+            "{{\"ok\":false,\"error\":\"{}\"}}",
+            json_escape(&e)
+        ));
+    }
+    match ensure_main_include() {
+        Ok(changed) => {
+            let (valid, detail) = check_config();
+            Outcome::ok_owned(format!(
+                "{{\"ok\":true,\"changed\":{},\"valid\":{},\"detail\":\"{}\"}}",
+                changed,
+                valid,
+                json_escape(&detail)
+            ))
+        }
+        Err(e) => Outcome::ok_owned(format!(
+            "{{\"ok\":false,\"error\":\"{}\"}}",
+            json_escape(&e)
+        )),
+    }
+}
+
+/// 跑一次 `nginx -t`，返回 (是否通过, 详情)。
+fn check_config() -> (bool, String) {
+    match run_nginx(&["-t"]) {
+        Ok((true, _)) => (true, String::new()),
+        Ok((false, msg)) => (false, msg),
+        Err(e) => (false, e),
+    }
+}
+
+/// 站点数据在 `runtime/conf/vhost` 下的可见性（给页面显示用）。
+pub fn sites_summary() -> String {
+    let dir = vhost_dir()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let count = list_sites().map(|v| v.len()).unwrap_or(0);
+    format!(
+        "{{\"dir\":\"{}\",\"count\":{}}}",
+        json_escape(&dir),
+        count
+    )
+}
+
+/* ============================ 测试 ============================ */
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample() -> Site {
+        Site {
+            id: "example.com".into(),
+            name: "示例站".into(),
+            enabled: true,
+            domains: vec!["example.com".into(), "www.example.com".into()],
+            port: 80,
+            ssl: false,
+            root: r"C:\www\example".into(),
+            index: vec!["index.html".into(), "index.htm".into()],
+            rewrite: String::new(),
+            gzip: true,
+            expires_days: 30,
+            client_max_body_size: "50m".into(),
+            force_https: false,
+            proxy_pass: String::new(),
+            proxy_headers: true,
+            access_log: String::new(),
+            error_log: String::new(),
+            ssl_cert: String::new(),
+            ssl_key: String::new(),
+            created_at: "1700000000".into(),
+            remark: String::new(),
+        }
+    }
+
+    #[test]
+    fn render_has_core_directives() {
+        let c = render_conf(&sample());
+        assert!(c.contains("server {"));
+        assert!(c.contains("listen 80;"));
+        assert!(c.contains("server_name example.com www.example.com;"));
+        assert!(c.contains("root C:/www/example;"), "反斜杠应转成正斜杠: {c}");
+        assert!(c.contains("index index.html index.htm;"));
+        assert!(c.contains("access_log logs/example.com.access.log;"));
+        assert!(c.contains("error_log logs/example.com.error.log;"));
+        // 大括号必须配平，否则 nginx -t 一定报错
+        assert_eq!(
+            c.matches('{').count(),
+            c.matches('}').count(),
+            "大括号不配平"
+        );
+    }
+
+    #[test]
+    fn render_ssl_block() {
+        let mut s = sample();
+        s.ssl = true;
+        s.ssl_cert = "cert/example.com/fullchain.pem".into();
+        s.ssl_key = "cert/example.com/privkey.pem".into();
+        let c = render_conf(&s);
+        assert!(c.contains("listen 443 ssl;"));
+        assert!(c.contains("http2 on;"));
+        assert!(c.contains("ssl_certificate     cert/example.com/fullchain.pem;"));
+        assert!(c.contains("ssl_certificate_key cert/example.com/privkey.pem;"));
+    }
+
+    #[test]
+    fn render_force_https_needs_ssl() {
+        let mut s = sample();
+        // 没开 SSL 时强制跳转没有意义，不该出现
+        s.force_https = true;
+        assert!(!render_conf(&s).contains("return 301"));
+
+        s.ssl = true;
+        s.ssl_cert = "a.pem".into();
+        s.ssl_key = "b.pem".into();
+        assert!(render_conf(&s).contains("return 301 https://"));
+    }
+
+    #[test]
+    fn render_proxy_site() {
+        let mut s = sample();
+        s.proxy_pass = "http://127.0.0.1:3000".into();
+        let c = render_conf(&s);
+        assert!(c.contains("proxy_pass http://127.0.0.1:3000;"));
+        assert!(c.contains("proxy_set_header Host $host;"));
+        // 反代站不该再写静态的 try_files
+        assert!(!c.contains("try_files"));
+    }
+
+    #[test]
+    fn render_rewrite_include() {
+        let mut s = sample();
+        s.rewrite = "wordpress".into();
+        let c = render_conf(&s);
+        assert!(c.contains("include rewrite/example.com.conf;"));
+    }
+
+    #[test]
+    fn render_no_expires_when_zero() {
+        let mut s = sample();
+        s.expires_days = 0;
+        assert!(!render_conf(&s).contains("expires"));
+    }
+
+    #[test]
+    fn validate_id_rules() {
+        assert!(validate_id("example.com").is_ok());
+        assert!(validate_id("a-b_c").is_ok());
+        assert!(validate_id("").is_err());
+        assert!(validate_id("a b").is_err());
+        assert!(validate_id("a/b").is_err(), "路径分隔符必须拒绝");
+        assert!(validate_id("../etc").is_err(), "路径穿越必须拒绝");
+        assert!(validate_id(".hidden").is_err());
+        assert!(validate_id("x.").is_err());
+    }
+
+    #[test]
+    fn validate_domain_rules() {
+        assert!(validate_domain("example.com").is_ok());
+        assert!(validate_domain("*.example.com").is_ok());
+        assert!(validate_domain("").is_err());
+        assert!(validate_domain("*.").is_err());
+        assert!(validate_domain("a b.com").is_err());
+    }
+
+    #[test]
+    fn site_json_roundtrip() {
+        let s = sample();
+        let back = Site::from_json(&s.to_json()).unwrap();
+        assert_eq!(back.id, s.id);
+        assert_eq!(back.domains, s.domains);
+        assert_eq!(back.root, s.root);
+        assert_eq!(back.port, s.port);
+        assert_eq!(back.expires_days, s.expires_days);
+        assert_eq!(back.gzip, s.gzip);
+    }
+
+    #[test]
+    fn site_json_defaults() {
+        // 只有 id 也应该能解析，其余走默认值
+        let s = Site::from_json(r#"{"id":"a.com"}"#).unwrap();
+        assert_eq!(s.port, 80);
+        assert!(s.enabled);
+        assert_eq!(s.expires_days, 30);
+        assert_eq!(s.index, vec!["index.html", "index.htm"]);
+    }
+
+    #[test]
+    fn site_json_rejects_bad_port() {
+        // 端口越界要夹紧，不能原样写进 conf
+        let s = Site::from_json(r#"{"id":"a.com","port":99999}"#).unwrap();
+        assert_eq!(s.port, 65535);
+        let s = Site::from_json(r#"{"id":"a.com","port":0}"#).unwrap();
+        assert_eq!(s.port, 1);
+    }
+
+    #[test]
+    fn rewrite_bodies_known() {
+        assert!(rewrite_body("wordpress").unwrap().contains("try_files"));
+        assert!(rewrite_body("vue").unwrap().contains("index.html"));
+        assert!(rewrite_body("none").is_none());
+        assert!(rewrite_body("").is_none());
+        assert!(rewrite_body("unknown").is_none());
+    }
+
+    #[test]
+    fn find_http_close_basic() {
+        let text = "events {\n}\nhttp {\n    server {\n    }\n}\n";
+        let pos = find_http_close(text).expect("应能找到 http 块闭合");
+        // 位置应指向最后一个 }（http 的闭合）
+        assert_eq!(&text[pos..pos + 1], "}");
+        // pos 之后只剩空白
+        assert!(text[pos + 1..].trim().is_empty(), "闭合后不该还有内容");
+        // 开括号数 = events{ + http{ + server{ = 3
+        assert_eq!(text[..pos].matches('{').count(), 3);
+    }
+
+    #[test]
+    fn find_http_close_ignores_comments_and_quotes() {
+        // 注释和字符串里的 } 不能干扰配对
+        let text = "http {\n  # } 注释里的\n  log_format x \"}\";\n  server { }\n}\n";
+        let pos = find_http_close(text).expect("应能找到");
+        assert_eq!(text[..pos].matches('{').count(), 2);
+    }
+
+    #[test]
+    fn find_http_close_missing() {
+        assert!(find_http_close("events { }").is_none());
+    }
+
+    #[test]
+    fn log_paths_relative() {
+        // 相对路径相对 runtime/，Nginx 工作目录就在那里
+        assert_eq!(default_log_path("a.com", "access"), "logs/a.com.access.log");
+        assert_eq!(default_log_path("a.com", "error"), "logs/a.com.error.log");
+    }
+}

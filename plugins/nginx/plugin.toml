@@ -56,6 +56,11 @@ title = "概览"
 file = "ui/overview.html"
 
 [[ui.pages]]
+id = "sites"
+title = "站点管理"
+file = "ui/sites.html"
+
+[[ui.pages]]
 id = "logs"
 title = "运行日志"
 file = "ui/logs.html"
@@ -177,5 +182,54 @@ style = "neutral"
 [[actions]]
 id = "clear_log"
 title = "清空日志"
+kind = "custom"
+style = "neutral"
+
+# ---------------------------------------------------------------- 站点管理
+#
+# 参数一律走「设置」中转（宿主动作接口没有请求体）：
+#   sites_get / sites_delete / sites_toggle  用 __site_id
+#   sites_toggle                             另需 __enabled（"1"/"0"）
+#   sites_save                               用 __site（站点 JSON）
+#   sites_cert                               用 __site_id + __cert + __key
+[[actions]]
+id = "sites_list"
+title = "站点列表"
+kind = "custom"
+style = "neutral"
+
+[[actions]]
+id = "sites_get"
+title = "读取站点"
+kind = "custom"
+style = "neutral"
+
+[[actions]]
+id = "sites_save"
+title = "保存站点"
+kind = "custom"
+style = "neutral"
+
+[[actions]]
+id = "sites_delete"
+title = "删除站点"
+kind = "custom"
+style = "neutral"
+
+[[actions]]
+id = "sites_toggle"
+title = "启停站点"
+kind = "custom"
+style = "neutral"
+
+[[actions]]
+id = "sites_cert"
+title = "上传证书"
+kind = "custom"
+style = "neutral"
+
+[[actions]]
+id = "sites_init"
+title = "初始化站点目录"
 kind = "custom"
 style = "neutral"

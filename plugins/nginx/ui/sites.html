@@ -1,0 +1,695 @@
+<!--
+  Nginx · 站点管理
+
+  列表 + 编辑器两态。编辑用弹层，不跳页。
+
+  数据通道：宿主动作接口没有请求体，所以所有参数走「设置」中转：
+  页面先 POST /settings 写入 __site / __site_id，再调 action。
+-->
+<style>
+  .ng-sites {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    flex-wrap: wrap;
+    margin-bottom: 15px;
+  }
+  .ng-sites .spacer { flex: 1; }
+
+  /* —— 列表 —— */
+  .ng-list {
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+  }
+
+  .ng-item {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 14px;
+    border: 1px solid var(--line-1);
+    border-radius: var(--radius-sm);
+    background: var(--surface-sunken);
+    transition: border-color .16s, background .16s;
+  }
+  .ng-item:hover {
+    border-color: var(--line-2);
+    background: var(--surface-2);
+  }
+  .ng-item.off { opacity: .58; }
+
+  .ng-item-main { flex: 1; min-width: 0; }
+  .ng-item-name {
+    font-size: 13px;
+    color: var(--text-1);
+    font-weight: 500;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .ng-item-sub {
+    font-size: 11.5px;
+    color: var(--text-3);
+    margin-top: 4px;
+    font-family: var(--font-mono);
+    word-break: break-all;
+  }
+
+  .ng-tag {
+    display: inline-block;
+    padding: 0 7px;
+    border-radius: var(--radius-pill);
+    font-size: 10.5px;
+    line-height: 17px;
+    font-weight: 500;
+  }
+  .ng-tag.on {
+    background: rgba(16, 185, 129, .14);
+    color: var(--emerald-500);
+    border: 1px solid rgba(16, 185, 129, .3);
+  }
+  .ng-tag.off {
+    background: rgba(148, 163, 184, .12);
+    color: var(--text-3);
+    border: 1px solid var(--line-2);
+  }
+  .ng-tag.ssl {
+    background: rgba(53, 190, 247, .13);
+    color: var(--brand-500);
+    border: 1px solid rgba(53, 190, 247, .3);
+  }
+  .ng-tag.proxy {
+    background: rgba(168, 85, 247, .13);
+    color: #c084fc;
+    border: 1px solid rgba(168, 85, 247, .3);
+  }
+
+  .ng-item-acts {
+    display: flex;
+    gap: 6px;
+    flex: 0 0 auto;
+  }
+
+  /* —— 空状态 —— */
+  .ng-empty {
+    text-align: center;
+    padding: 42px 20px;
+    color: var(--text-3);
+  }
+  .ng-empty .ico { font-size: 34px; opacity: .3; margin-bottom: 12px; }
+  .ng-empty .t { font-size: 13px; color: var(--text-2); margin-bottom: 6px; }
+  .ng-empty .d { font-size: 11.5px; line-height: 1.8; }
+
+  /* —— 编辑器 —— */
+  .ng-editor-mask {
+    position: fixed;
+    inset: 0;
+    z-index: 9300;
+    background: rgba(4, 7, 13, .62);
+    backdrop-filter: blur(6px) saturate(120%);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    box-sizing: border-box;
+  }
+
+  .ng-editor {
+    width: min(720px, 100%);
+    /* 关键：给一个确定的高度上限，flex 子项才能正确收缩。
+       只写 max-height 时，内容会被压扁成 0。 */
+    height: min(760px, 100%);
+    display: flex;
+    flex-direction: column;
+    background: linear-gradient(180deg, #1a2030 0%, #141922 100%);
+    border: 1px solid var(--line-2);
+    border-radius: var(--radius-lg);
+    box-shadow: 0 24px 64px rgba(0, 0, 0, .68);
+    overflow: hidden;
+  }
+
+  .ng-editor-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 16px 20px;
+    border-bottom: 1px solid var(--line-1);
+    flex: 0 0 auto;
+  }
+  .ng-editor-title { font-size: 14px; font-weight: 600; color: var(--text-1); }
+  .ng-editor-head .spacer { flex: 1; }
+
+  .ng-editor-body {
+    padding: 18px 20px;
+    overflow-y: auto;
+    /* 关键：min-height:0 让它在 flex 容器里能被压缩并滚动，
+       否则内容会撑破容器或被裁掉。 */
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .ng-editor-body::-webkit-scrollbar { width: 9px; }
+  .ng-editor-body::-webkit-scrollbar-thumb {
+    background: var(--line-2);
+    border-radius: 6px;
+  }
+
+  .ng-field { display: flex; flex-direction: column; gap: 6px; }
+  .ng-field > label {
+    font-size: 11.5px;
+    color: var(--text-3);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .ng-field .req { color: var(--rose-400); }
+  .ng-field input[type="text"],
+  .ng-field input[type="number"],
+  .ng-field textarea {
+    width: 100%;
+    height: 34px;
+    padding: 0 11px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--line-2);
+    background: var(--surface-sunken);
+    color: var(--text-1);
+    font: inherit;
+    font-size: 12.5px;
+    outline: none;
+    transition: border-color .16s, box-shadow .16s;
+  }
+  .ng-field textarea {
+    height: auto;
+    min-height: 78px;
+    padding: 9px 11px;
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    line-height: 1.6;
+    resize: vertical;
+  }
+  .ng-field input:focus,
+  .ng-field textarea:focus {
+    border-color: rgba(129, 140, 248, .7);
+    box-shadow: 0 0 0 3px rgba(99, 102, 241, .16);
+  }
+  .ng-field .hint { font-size: 11px; color: var(--text-4); line-height: 1.7; }
+
+  .ng-row2 {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 14px;
+  }
+  .ng-row3 {
+    display: grid;
+    grid-template-columns: 1fr 1fr 1fr;
+    gap: 14px;
+  }
+
+  /* 开关 */
+  .ng-switch {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    cursor: pointer;
+    user-select: none;
+  }
+  .ng-switch input { display: none; }
+  .ng-switch .track {
+    width: 34px;
+    height: 19px;
+    border-radius: 999px;
+    background: var(--line-2);
+    position: relative;
+    transition: background .18s;
+    flex: 0 0 auto;
+  }
+  .ng-switch .track::after {
+    content: '';
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 15px;
+    height: 15px;
+    border-radius: 50%;
+    background: #fff;
+    transition: transform .18s;
+  }
+  .ng-switch input:checked + .track { background: var(--brand-500); }
+  .ng-switch input:checked + .track::after { transform: translateX(15px); }
+  .ng-switch .txt { font-size: 12px; color: var(--text-2); }
+
+  .ng-editor-foot {
+    display: flex;
+    gap: 9px;
+    justify-content: flex-end;
+    padding: 14px 20px;
+    border-top: 1px solid var(--line-1);
+    flex: 0 0 auto;
+  }
+
+  .ng-sep {
+    height: 1px;
+    background: var(--line-1);
+    margin: 2px 0;
+  }
+
+  .ng-section-title {
+    font-size: 12px;
+    color: var(--text-2);
+    font-weight: 600;
+    margin-top: 4px;
+  }
+</style>
+
+<div class="card">
+  <div class="ng-sites">
+    <button class="btn primary" id="ng-new">新建站点</button>
+    <button class="btn ghost" id="ng-refresh">刷新</button>
+    <button class="btn ghost" id="ng-init">初始化目录</button>
+    <span class="spacer"></span>
+    <span class="hint" id="ng-count"></span>
+  </div>
+  <div class="ng-list" id="ng-list">
+    <div class="ng-empty">
+      <div class="ico">▤</div>
+      <div class="t">加载中…</div>
+    </div>
+  </div>
+</div>
+
+<script>
+(() => {
+  'use strict';
+
+  const $ = (id) => root.querySelector('#' + id);
+  let sites = [];
+  let editing = null;      // 正在编辑的站点（null = 新建）
+  let mask = null;
+
+  /* ---------------- 通信 ---------------- */
+
+  /** 先把数据写进设置，再调动作（宿主动作接口没有请求体）。 */
+  async function act(name, settings) {
+    if (settings && Object.keys(settings).length) {
+      await api('/settings', {
+        method: 'POST',
+        body: JSON.stringify({ values: settings }),
+      });
+    }
+    const r = await action(name);
+    const raw = (r && r.message) || '';
+    let data = null;
+    try { data = JSON.parse(raw); } catch (e) { data = null; }
+    return { code: r && r.code, data, raw };
+  }
+
+  /* ---------------- 列表 ---------------- */
+
+  async function refresh() {
+    const { data } = await act('sites_list');
+    sites = (data && data.sites) || [];
+    render();
+  }
+
+  function render() {
+    const box = $('ng-list');
+    $('ng-count').textContent = sites.length ? `共 ${sites.length} 个站点` : '';
+
+    if (!sites.length) {
+      box.innerHTML = `
+        <div class="ng-empty">
+          <div class="ico">▤</div>
+          <div class="t">还没有站点</div>
+          <div class="d">点「新建站点」添加第一个，<br>每个站点会生成独立的 vhost 配置文件。</div>
+        </div>`;
+      return;
+    }
+
+    box.innerHTML = '';
+    sites.forEach((s) => {
+      const el = document.createElement('div');
+      el.className = 'ng-item' + (s.enabled ? '' : ' off');
+
+      const domains = (s.domains || []).join(' · ');
+      const tags = [
+        s.enabled ? '<span class="ng-tag on">启用</span>' : '<span class="ng-tag off">停用</span>',
+        s.ssl ? '<span class="ng-tag ssl">HTTPS</span>' : '',
+        s.proxy_pass ? '<span class="ng-tag proxy">反代</span>' : '',
+      ].join('');
+
+      el.innerHTML = `
+        <div class="ng-item-main">
+          <div class="ng-item-name">
+            <span>${esc(s.display || s.id)}</span>
+            ${tags}
+          </div>
+          <div class="ng-item-sub">${esc(domains)} · 端口 ${s.port} · ${esc(s.root)}</div>
+        </div>
+        <div class="ng-item-acts">
+          <button class="btn ghost sm" data-a="edit">编辑</button>
+          <button class="btn ghost sm" data-a="toggle">${s.enabled ? '停用' : '启用'}</button>
+          <button class="btn danger sm" data-a="del">删除</button>
+        </div>`;
+
+      el.querySelector('[data-a="edit"]').onclick = () => openEditor(s);
+      el.querySelector('[data-a="toggle"]').onclick = async (ev) => {
+        ev.currentTarget.disabled = true;
+        const r = await act('sites_toggle', {
+          __site_id: s.id,
+          __enabled: s.enabled ? '0' : '1',
+        });
+        const d = r.data || {};
+        if (d.ok) {
+          toast(s.enabled ? '已停用' : '已启用', 'ok');
+          if (d.valid === false) toast('配置校验未通过：' + (d.detail || ''), 'warn');
+          await refresh();
+        } else {
+          toast(d.error || '操作失败', 'err');
+          ev.currentTarget.disabled = false;
+        }
+      };
+      el.querySelector('[data-a="del"]').onclick = async () => {
+        const ok = await host.confirm({
+          title: '删除站点',
+          body: `将删除「${s.display || s.id}」的配置文件。\n\n站点根目录 ${s.root} 不会被删除。`,
+          confirmText: '删除',
+          tone: 'danger',
+        });
+        if (ok !== 0) return;
+        const r = await act('sites_delete', { __site_id: s.id });
+        const d = r.data || {};
+        if (d.ok) {
+          toast('已删除', 'ok');
+          await refresh();
+        } else {
+          toast(d.error || '删除失败', 'err');
+        }
+      };
+
+      box.appendChild(el);
+    });
+  }
+
+  /* ---------------- 编辑器 ---------------- */
+
+  function closeEditor() {
+    if (mask) { mask.remove(); mask = null; }
+    editing = null;
+  }
+
+  function openEditor(site) {
+    editing = site || null;
+    const s = site || {
+      id: '', name: '', enabled: true, domains: [], port: 80, ssl: false,
+      root: '', index: ['index.html', 'index.htm'], rewrite: '', gzip: true,
+      expires_days: 30, client_max_body_size: '50m', force_https: false,
+      proxy_pass: '', proxy_headers: true, access_log: '', error_log: '',
+      ssl_cert: '', ssl_key: '', remark: '',
+    };
+
+    closeEditor();
+    mask = document.createElement('div');
+    mask.className = 'ng-editor-mask';
+    mask.innerHTML = `
+      <div class="ng-editor">
+        <div class="ng-editor-head">
+          <div class="ng-editor-title">${site ? '编辑站点' : '新建站点'}</div>
+          <span class="spacer"></span>
+          <button class="btn ghost sm" id="ng-x">关闭</button>
+        </div>
+        <div class="ng-editor-body">
+          <div class="ng-row2">
+            <div class="ng-field">
+              <label>站点标识 <span class="req">*</span></label>
+              <input type="text" id="f-id" value="${esc(s.id)}"
+                     ${site ? 'readonly' : ''} placeholder="example.com">
+              <div class="hint">同时作为配置文件名，只能用字母数字点横线下划线</div>
+            </div>
+            <div class="ng-field">
+              <label>备注名</label>
+              <input type="text" id="f-name" value="${esc(s.name)}" placeholder="可选，列表里显示">
+            </div>
+          </div>
+
+          <div class="ng-field">
+            <label>域名 <span class="req">*</span></label>
+            <input type="text" id="f-domains" value="${esc((s.domains || []).join(' '))}"
+                   placeholder="example.com www.example.com">
+            <div class="hint">多个域名用空格分隔，第一个作为主域名</div>
+          </div>
+
+          <div class="ng-row2">
+            <div class="ng-field">
+              <label>监听端口 <span class="req">*</span></label>
+              <input type="number" id="f-port" value="${s.port}" min="1" max="65535">
+            </div>
+            <div class="ng-field">
+              <label>站点根目录 <span class="req">*</span></label>
+              <input type="text" id="f-root" value="${esc(s.root)}" placeholder="C:\\www\\example">
+            </div>
+          </div>
+
+          <div class="ng-field">
+            <label>首页文件</label>
+            <input type="text" id="f-index" value="${esc((s.index || []).join(' '))}"
+                   placeholder="index.html index.htm">
+          </div>
+
+          <div class="ng-row2">
+            <div class="ng-field">
+              <label>伪静态规则</label>
+              <select class="sel" id="f-rewrite">
+                <option value="">不启用</option>
+                <option value="wordpress">WordPress</option>
+                <option value="laravel">Laravel</option>
+                <option value="thinkphp">ThinkPHP</option>
+                <option value="vue">Vue / React SPA</option>
+              </select>
+            </div>
+            <div class="ng-field">
+              <label>上传体积上限</label>
+              <input type="text" id="f-cmbs" value="${esc(s.client_max_body_size)}" placeholder="50m">
+            </div>
+          </div>
+
+          <div class="ng-sep"></div>
+          <div class="ng-section-title">反向代理</div>
+
+          <div class="ng-field">
+            <label>代理目标</label>
+            <input type="text" id="f-proxy" value="${esc(s.proxy_pass)}"
+                   placeholder="http://127.0.0.1:3000（留空 = 静态站点）">
+            <div class="hint">填了之后站点会转发到该地址，不再走静态文件</div>
+          </div>
+
+          <label class="ng-switch">
+            <input type="checkbox" id="f-proxy-h" ${s.proxy_headers ? 'checked' : ''}>
+            <span class="track"></span>
+            <span class="txt">转发真实 IP 头（X-Real-IP / X-Forwarded-For）</span>
+          </label>
+
+          <div class="ng-sep"></div>
+          <div class="ng-section-title">HTTPS</div>
+
+          <label class="ng-switch">
+            <input type="checkbox" id="f-ssl" ${s.ssl ? 'checked' : ''}>
+            <span class="track"></span>
+            <span class="txt">启用 HTTPS（监听 443）</span>
+          </label>
+
+          <div id="ng-ssl-box" style="display:${s.ssl ? 'flex' : 'none'};flex-direction:column;gap:14px">
+            <div class="ng-row2">
+              <div class="ng-field">
+                <label>证书文件路径</label>
+                <input type="text" id="f-cert" value="${esc(s.ssl_cert)}"
+                       placeholder="cert/example.com/fullchain.pem">
+              </div>
+              <div class="ng-field">
+                <label>私钥文件路径</label>
+                <input type="text" id="f-key" value="${esc(s.ssl_key)}"
+                       placeholder="cert/example.com/privkey.pem">
+              </div>
+            </div>
+
+            <div class="ng-field">
+              <label>或上传证书内容</label>
+              <textarea id="f-cert-pem" placeholder="-----BEGIN CERTIFICATE-----&#10;...&#10;-----END CERTIFICATE-----"></textarea>
+              <div class="hint">粘贴后保存会自动写入 runtime/conf/cert/&lt;站点&gt;/</div>
+            </div>
+
+            <div class="ng-field">
+              <label>或上传私钥内容</label>
+              <textarea id="f-key-pem" placeholder="-----BEGIN PRIVATE KEY-----&#10;...&#10;-----END PRIVATE KEY-----"></textarea>
+            </div>
+
+            <label class="ng-switch">
+              <input type="checkbox" id="f-force" ${s.force_https ? 'checked' : ''}>
+              <span class="track"></span>
+              <span class="txt">强制 HTTPS（HTTP 请求 301 跳转）</span>
+            </label>
+          </div>
+
+          <div class="ng-sep"></div>
+          <div class="ng-section-title">其它</div>
+
+          <div class="ng-row2">
+            <div class="ng-field">
+              <label>静态资源缓存（天）</label>
+              <input type="number" id="f-expires" value="${s.expires_days}" min="0" max="3650">
+            </div>
+            <div class="ng-field">
+              <label>访问日志路径</label>
+              <input type="text" id="f-access" value="${esc(s.access_log)}" placeholder="留空 = logs/&lt;站点&gt;.access.log">
+            </div>
+          </div>
+
+          <div class="ng-field">
+            <label>备注</label>
+            <input type="text" id="f-remark" value="${esc(s.remark)}">
+          </div>
+
+          <label class="ng-switch">
+            <input type="checkbox" id="f-gzip" ${s.gzip ? 'checked' : ''}>
+            <span class="track"></span>
+            <span class="txt">启用 gzip 压缩</span>
+          </label>
+        </div>
+        <div class="ng-editor-foot">
+          <button class="btn ghost" id="ng-cancel">取消</button>
+          <button class="btn primary" id="ng-save">保存</button>
+        </div>
+      </div>`;
+
+    // 注意：必须挂到 root（插件容器）里，不能挂 document.body。
+    //
+    // 面板会把插件 CSS 包进 `@scope ([data-plugin-scope="p-nginx"])`，
+    // 挂在 body 上的节点在这个作用域之外，拿不到任何样式 ——
+    // 弹层会散成一堆没有布局的元素。
+    //
+    // position: fixed 仍然相对视口定位，所以挂在容器里不影响全屏覆盖。
+    root.appendChild(mask);
+    // 伪静态下拉回填（select 可能已被自绘组件接管，直接设 value 即可）
+    const rw = mask.querySelector('#f-rewrite');
+    rw.value = s.rewrite || '';
+
+    // SSL 开关联动
+    mask.querySelector('#f-ssl').onchange = (e) => {
+      mask.querySelector('#ng-ssl-box').style.display = e.target.checked ? 'flex' : 'none';
+    };
+
+    mask.querySelector('#ng-x').onclick = closeEditor;
+    mask.querySelector('#ng-cancel').onclick = closeEditor;
+    // 点遮罩关闭（编辑器是无损表单，允许误关）
+    mask.addEventListener('mousedown', (e) => {
+      if (e.target === mask) closeEditor();
+    });
+
+    mask.querySelector('#ng-save').onclick = () => save(site);
+
+    // 新建时自动把焦点给标识输入框
+    if (!site) setTimeout(() => mask.querySelector('#f-id').focus(), 50);
+  }
+
+  async function save(isEdit) {
+    const g = (id) => {
+      const el = mask.querySelector('#' + id);
+      return el ? el.value.trim() : '';
+    };
+    const gc = (id) => {
+      const el = mask.querySelector('#' + id);
+      return el ? el.checked : false;
+    };
+
+    const id = g('f-id');
+    if (!id) { toast('请填写站点标识', 'warn'); return; }
+    const domains = g('f-domains').split(/\s+/).filter(Boolean);
+    if (!domains.length) { toast('请至少填一个域名', 'warn'); return; }
+    const rootDir = g('f-root');
+    if (!rootDir) { toast('请填写站点根目录', 'warn'); return; }
+
+    const payload = {
+      id,
+      name: g('f-name'),
+      enabled: isEdit ? isEdit.enabled : true,
+      domains,
+      port: Number(g('f-port')) || 80,
+      ssl: gc('f-ssl'),
+      root: rootDir,
+      index: g('f-index').split(/\s+/).filter(Boolean),
+      rewrite: g('f-rewrite'),
+      gzip: gc('f-gzip'),
+      expires_days: Number(g('f-expires')) || 0,
+      client_max_body_size: g('f-cmbs'),
+      force_https: gc('f-force'),
+      proxy_pass: g('f-proxy'),
+      proxy_headers: gc('f-proxy-h'),
+      access_log: g('f-access'),
+      error_log: g('f-error'),
+      ssl_cert: g('f-cert'),
+      ssl_key: g('f-key'),
+      remark: g('f-remark'),
+    };
+
+    // 上传的证书内容：先暂存，再随站点保存一起写
+    const certPem = g('f-cert-pem');
+    const keyPem = g('f-key-pem');
+    if (payload.ssl && certPem && keyPem) {
+      await act('sites_cert', { __site_id: id, __cert: certPem, __key: keyPem });
+      payload.ssl_cert = '';
+      payload.ssl_key = '';
+    }
+
+    const btn = mask.querySelector('#ng-save');
+    btn.disabled = true;
+    btn.textContent = '保存中…';
+
+    const r = await act('sites_save', { __site: JSON.stringify(payload) });
+    const d = r.data || {};
+
+    btn.disabled = false;
+    btn.textContent = '保存';
+
+    if (!d.ok) {
+      toast(d.error || '保存失败', 'err');
+      return;
+    }
+    if (d.valid === false) {
+      toast('已保存，但配置校验未通过：' + (d.detail || ''), 'warn');
+    } else {
+      toast('已保存', 'ok');
+    }
+    closeEditor();
+    await refresh();
+  }
+
+  /* ---------------- 顶部按钮 ---------------- */
+
+  $('ng-new').onclick = () => openEditor(null);
+  $('ng-refresh').onclick = () => refresh();
+  $('ng-init').onclick = async () => {
+    const r = await act('sites_init');
+    const d = r.data || {};
+    if (d.ok) {
+      toast(d.changed ? '已初始化并写入主配置' : '目录已就绪', 'ok');
+      if (d.valid === false) toast('配置校验未通过：' + (d.detail || ''), 'warn');
+    } else {
+      toast(d.error || '初始化失败', 'err');
+    }
+    await refresh();
+  };
+
+  /* ---------------- 启动 ---------------- */
+
+  (async () => {
+    // 首次进入先确保目录和 include 存在
+    await act('sites_init');
+    await refresh();
+  })();
+
+  root.addEventListener('plugin:unmount', () => closeEditor(), { once: true });
+})();
+</script>

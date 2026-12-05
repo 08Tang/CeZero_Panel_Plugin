@@ -40,6 +40,13 @@ use cezero_plugin_abi::{
     caps, Code, DialogResult, HostApi, Outcome, PluginVtable, Status, Str, ABI_VERSION,
 };
 
+/* ============================ 子模块 ============================ */
+
+/// 极简 JSON 解析（站点数据用，避免引 serde 撑大 DLL）。
+mod json;
+/// 站点管理（虚拟主机）。
+mod sites;
+
 /* ============================ 常量 ============================ */
 
 /// 插件 id，必须与 plugin.toml 一致。
@@ -91,6 +98,12 @@ struct NginxState {
     /// 才通过 `on_dialog_result` 回调把路径送回来。这里记住「这次选择
     /// 是为了干什么」，回调到达时才知道该装还是该重装。
     pending: Mutex<Vec<(u64, PendingAction)>>,
+    /// 待写入的证书：`站点 id -> (证书 PEM, 私钥 PEM)`
+    ///
+    /// 宿主不接受动作请求体，页面只能把证书内容塞进设置里传进来。
+    /// 站点数据先到（走 `__site`），证书随后到（走 `__cert`/`__key`），
+    /// 两者在同一动作里合并。这个表就是它们之间的桥。
+    pending_cert: Mutex<Vec<(String, String, String)>>,
     /// 是否已初始化
     ready: AtomicBool,
 }
@@ -114,6 +127,7 @@ impl NginxState {
             child: Mutex::new(None),
             started_at: Mutex::new(None),
             pending: Mutex::new(Vec::new()),
+            pending_cert: Mutex::new(Vec::new()),
             ready: AtomicBool::new(false),
         }
     }
@@ -1009,11 +1023,13 @@ fn info_json() -> String {
         .map(|t| t.elapsed().as_secs())
         .unwrap_or(0);
     let version = nginx_version();
+    let sites = sites::sites_summary();
 
     format!(
         "{{\"installed\":{installed},\"running\":{running},\"listening\":{listening},\
 \"pids\":{pids_json},\"port\":{port},\"uptime\":{uptime},\
-\"version\":\"{version}\",\"runtime\":{rt_json},\"config\":{conf_json},\"exe\":{exe_json}}}",
+\"version\":\"{version}\",\"runtime\":{rt_json},\"config\":{conf_json},\"exe\":{exe_json},\
+\"sites\":{sites}}}",
         pids_json = json_u32_array(&pids),
         version = json_escape(&version),
         rt_json = json_opt(&rt),
@@ -1067,6 +1083,35 @@ fn json_opt(v: &Option<String>) -> String {
 fn json_u32_array(v: &[u32]) -> String {
     let items: Vec<String> = v.iter().map(|n| n.to_string()).collect();
     format!("[{}]", items.join(","))
+}
+
+/* ============================ 站点辅助 ============================ */
+
+/// 当前 Unix 时间戳（字符串形式）。
+///
+/// 不引 chrono：只要一个秒数，标准库的 `SystemTime` 就够。
+fn now_unix_string() -> String {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs().to_string())
+        .unwrap_or_else(|_| "0".to_string())
+}
+
+/// 暂存一份待写入的证书。
+pub(crate) fn stash_cert(id: &str, cert: &str, key: &str) {
+    if let Ok(mut list) = STATE.pending_cert.lock() {
+        // 同站点覆盖，避免堆积
+        list.retain(|(i, _, _)| i != id);
+        list.push((id.to_string(), cert.to_string(), key.to_string()));
+    }
+}
+
+/// 取出并移除某站点的待写证书。
+pub(crate) fn take_pending_cert(id: &str) -> Option<(String, String)> {
+    let mut list = STATE.pending_cert.lock().ok()?;
+    let idx = list.iter().position(|(i, _, _)| i == id)?;
+    let (_, c, k) = list.remove(idx);
+    Some((c, k))
 }
 
 /* ============================ base64（配置内容传输） ============================ */
@@ -1318,6 +1363,19 @@ fn dispatch_action(id: &str) -> Outcome {
             log("info", &format!("已清空 {cleared} 个日志文件"));
             Outcome::ok_owned(format!("{{\"ok\":true,\"cleared\":{cleared}}}"))
         }
+
+        /* ---- 站点管理 ---- */
+        //
+        // 数据通道的限制：宿主动作接口没有请求体，所以参数一律走
+        // 「设置」中转（`__site` / `__site_id` / `__enabled` / `__cert` …）。
+        // 页面先 POST settings，再调动作，插件从设置里取。
+        "sites_list" => sites::action_list(),
+        "sites_get" => sites::action_get(),
+        "sites_save" => sites::action_save(),
+        "sites_delete" => sites::action_delete(),
+        "sites_toggle" => sites::action_toggle(),
+        "sites_cert" => sites::action_cert(),
+        "sites_init" => sites::action_init(),
 
         other => {
             log("warn", &format!("未知动作: {other}"));
