@@ -397,43 +397,34 @@
     line-height: 1;
   }
 
-  /* —— 首页文件 + PHP 端口 —— */
-  .ngs-index-row {
+  /* —— 开关行 + 右侧附加字段 ——
+     关闭时附加字段 display:none，开关行占满整行；
+     打开后开关行收窄到一半，右侧滑出附加字段。 */
+  .ngs-split {
     display: grid;
-    /* 首页框吃掉剩余空间，端口框固定 0 宽起步。
-       打开 PHP 时端口框变成 1fr，首页框自动收窄一半。 */
     grid-template-columns: minmax(0, 1fr) minmax(0, 0fr);
     gap: 0;
     align-items: start;
     transition: grid-template-columns .32s cubic-bezier(.32, .72, 0, 1),
                 gap .32s cubic-bezier(.32, .72, 0, 1);
   }
-  .ngs-index-row.php-on {
+  .ngs-split.on {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     gap: 13px;
   }
 
-  .ngs-php-port-field {
-    /* 收起时不占位，也不参与焦点顺序 */
+  .ngs-split-extra {
     display: none;
     overflow: hidden;
   }
-  .ngs-index-row.php-on .ngs-php-port-field {
+  .ngs-split.on .ngs-split-extra {
     display: flex;
     animation: ngs-pane-in .3s cubic-bezier(.32, .72, 0, 1);
   }
 
   .ngs-pane[data-pane="ssl"] .ngs-field textarea { min-height: 100px; }
 
-  /* —— 错误页输入框：默认收起，开关打开才出现 —— */
-  .ngs-err-box {
-    display: none;
-    padding-left: 2px;
-  }
-  .ngs-err-box.on {
-    display: block;
-    animation: ngs-pane-in .28s cubic-bezier(.32, .72, 0, 1);
-  }
+  .ngs-pane[data-pane="ssl"] .ngs-field textarea { min-height: 100px; }
 
   /* —— 开关行 —— */
   .ngs-switch-row {
@@ -684,7 +675,7 @@
     .ngs-empty,
     .ngs-open-menu,
     .ngs-proxy-row,
-    .ngs-err-box.on {
+    .ngs-split.on .ngs-split-extra {
       animation: none !important;
     }
     .ngs-item:hover { transform: none; }
@@ -995,40 +986,39 @@
               </div>
             </div>
 
-            <!-- PHP -->
-            <div class="ngs-switch-row">
-              <span class="txt">
-                启用 PHP
-                <span class="sub">开启后 index.php 会自动排到首页文件最前面</span>
-              </span>
-              <label class="ngs-switch">
-                <input type="checkbox" id="f-php" ${s.php ? 'checked' : ''}>
-                <span class="track"></span>
-              </label>
-            </div>
-
             <!--
-              首页文件 + PHP-FPM 端口。
+              PHP 开关 + PHP-FPM 端口。
 
-              两个字段放在同一个 grid 里：PHP 关闭时端口格是隐藏的
-              （display:none），首页框自然占满整行；PHP 打开后端口格
-              出现，两列各占一半 —— 首页框会平滑地向左收窄，
-              不会突然跳变。
+              两者在同一个 grid 里：关闭时端口格 display:none，
+              开关行占满整行；打开后开关行收窄到一半，
+              右侧滑出端口输入框。
             -->
-            <div class="ngs-index-row" id="ngs-index-row">
-              <div class="ngs-field">
-                <label>首页文件</label>
-                <input type="text" id="f-index" value="${esc((s.index || []).join(' '))}"
-                       placeholder="index.html index.htm" spellcheck="false">
-                <div class="hint">多个用空格分隔，按顺序查找</div>
+            <div class="ngs-split" id="ngs-php-row">
+              <div class="ngs-switch-row">
+                <span class="txt">
+                  启用 PHP
+                  <span class="sub">开启后首页文件最前面会加上 index.php</span>
+                </span>
+                <label class="ngs-switch">
+                  <input type="checkbox" id="f-php" ${s.php ? 'checked' : ''}>
+                  <span class="track"></span>
+                </label>
               </div>
 
-              <div class="ngs-field ngs-php-port-field" id="ng-php-box">
+              <div class="ngs-field ngs-split-extra" id="ng-php-box">
                 <label>PHP-FPM 端口</label>
                 <input type="number" id="f-php-port" value="${s.php_port}" min="1" max="65535"
                        placeholder="9000">
                 <div class="hint">默认 9000</div>
               </div>
+            </div>
+
+            <!-- 首页文件：PHP 开启时输入框内容最前面自动带 index.php -->
+            <div class="ngs-field">
+              <label>首页文件</label>
+              <input type="text" id="f-index" value="${esc((s.index || []).join(' '))}"
+                     placeholder="index.html index.htm" spellcheck="false">
+              <div class="hint">多个用空格分隔，按顺序查找</div>
             </div>
 
             <div class="ngs-field">
@@ -1170,44 +1160,44 @@
               </label>
             </div>
 
-            <!-- 自定义错误页 -->
-            <div class="ngs-switch-row">
-              <span class="txt">
-                自定义 404 页面
-                <span class="sub">页面不存在时显示指定文件</span>
-              </span>
-              <label class="ngs-switch">
-                <input type="checkbox" id="f-e404" ${s.error_404 ? 'checked' : ''}>
-                <span class="track"></span>
-              </label>
-            </div>
+            <!-- 自定义错误页：与 PHP 开关同样布局 —— 开启后开关行收窄，右侧滑出文件名 -->
+            <div class="ngs-split" id="ngs-e404-row">
+              <div class="ngs-switch-row">
+                <span class="txt">
+                  自定义 404 页面
+                  <span class="sub">页面不存在时显示指定文件</span>
+                </span>
+                <label class="ngs-switch">
+                  <input type="checkbox" id="f-e404" ${s.error_404 ? 'checked' : ''}>
+                  <span class="track"></span>
+                </label>
+              </div>
 
-            <div class="ngs-err-box" id="ng-e404-box">
-              <div class="ngs-field">
+              <div class="ngs-field ngs-split-extra" id="ng-e404-box">
                 <label>404 页面文件</label>
                 <input type="text" id="f-e404-page" value="${esc(s.error_404_page)}"
                        placeholder="404.html" spellcheck="false">
-                <div class="hint">相对于站点根目录，默认 404.html</div>
+                <div class="hint">相对站点根目录</div>
               </div>
             </div>
 
-            <div class="ngs-switch-row">
-              <span class="txt">
-                自定义 502 页面
-                <span class="sub">后端异常（502/503/504）时显示指定文件</span>
-              </span>
-              <label class="ngs-switch">
-                <input type="checkbox" id="f-e502" ${s.error_502 ? 'checked' : ''}>
-                <span class="track"></span>
-              </label>
-            </div>
+            <div class="ngs-split" id="ngs-e502-row">
+              <div class="ngs-switch-row">
+                <span class="txt">
+                  自定义 502 页面
+                  <span class="sub">后端异常（502/503/504）时显示</span>
+                </span>
+                <label class="ngs-switch">
+                  <input type="checkbox" id="f-e502" ${s.error_502 ? 'checked' : ''}>
+                  <span class="track"></span>
+                </label>
+              </div>
 
-            <div class="ngs-err-box" id="ng-e502-box">
-              <div class="ngs-field">
+              <div class="ngs-field ngs-split-extra" id="ng-e502-box">
                 <label>502 页面文件</label>
                 <input type="text" id="f-e502-page" value="${esc(s.error_502_page)}"
                        placeholder="502.html" spellcheck="false">
-                <div class="hint">相对于站点根目录，默认 502.html</div>
+                <div class="hint">相对站点根目录</div>
               </div>
             </div>
           </div>
@@ -1261,28 +1251,20 @@
     /**
      * 应用 PHP 开关的界面状态。
      *
-     * 除了布局，还要**真的**把 index.php 写进首页输入框 ——
-     * 之前只显示一个徽标，用户看到框里还是 `index.html index.htm`，
-     * 会以为没生效。
+     * 两件事：
+     * 1. 开关行收窄一半，右侧滑出 PHP-FPM 端口框
+     * 2. 首页输入框内容最前面加上 index.php（关闭时摘掉）
      */
     function applyPhpState(on) {
-      const row = mask.querySelector('#ngs-index-row');
-      const box = mask.querySelector('#ng-php-box');
+      const row = mask.querySelector('#ngs-php-row');
       const input = mask.querySelector('#f-index');
-      if (row) row.classList.toggle('php-on', on);
-      if (box) box.style.display = on ? 'flex' : 'none';
+      if (row) row.classList.toggle('on', on);
 
       if (!input) return;
       const list = input.value.split(/\s+/).filter(Boolean);
       const rest = list.filter((x) => x.toLowerCase() !== 'index.php');
-      if (on) {
-        const next = ['index.php', ...rest].join(' ');
-        if (input.value !== next) input.value = next;
-      } else {
-        // 关掉时把 index.php 摘掉，但保留其它项
-        const next = rest.join(' ');
-        if (input.value !== next) input.value = next;
-      }
+      const next = on ? ['index.php', ...rest].join(' ') : rest.join(' ');
+      if (input.value !== next) input.value = next;
     }
 
     // 反向代理：关闭时整块隐藏，也不校验
@@ -1334,13 +1316,12 @@
 
     // —— 自定义错误页 ——
 
+    // 与 PHP 开关同样的交互：开启后开关行收窄，右侧滑出文件名输入框
     mask.querySelector('#f-e404').onchange = (e) => {
-      const box = mask.querySelector('#ng-e404-box');
-      if (box) box.classList.toggle('on', e.target.checked);
+      mask.querySelector('#ngs-e404-row')?.classList.toggle('on', e.target.checked);
     };
     mask.querySelector('#f-e502').onchange = (e) => {
-      const box = mask.querySelector('#ng-e502-box');
-      if (box) box.classList.toggle('on', e.target.checked);
+      mask.querySelector('#ngs-e502-row')?.classList.toggle('on', e.target.checked);
     };
 
     // —— 选择目录 ——
@@ -1378,9 +1359,9 @@
     // 打开时按当前 PHP 状态把界面同步好（编辑已有站点时尤其重要）
     applyPhpState(!!s.php);
 
-    // 错误页输入框按开关状态展开
-    if (s.error_404) mask.querySelector('#ng-e404-box')?.classList.add('on');
-    if (s.error_502) mask.querySelector('#ng-e502-box')?.classList.add('on');
+    // 错误页开关按当前状态展开（编辑已有站点时）
+    mask.querySelector('#ngs-e404-row')?.classList.toggle('on', !!s.error_404);
+    mask.querySelector('#ngs-e502-row')?.classList.toggle('on', !!s.error_502);
 
     // 新建时自动把焦点给标识输入框
     if (!site) setTimeout(() => mask.querySelector('#f-id').focus(), 50);
