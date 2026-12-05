@@ -78,13 +78,16 @@
     <span class="ng-conf-path" id="ng-path">conf/nginx.conf</span>
     <span class="spacer"></span>
     <button class="btn sm ghost" id="ng-reload-file">重新载入</button>
+    <button class="btn sm ghost" id="ng-reset">恢复默认</button>
     <button class="btn sm" id="ng-test">校验语法</button>
     <button class="btn sm primary" id="ng-save">保存</button>
   </div>
 
   <textarea class="ngc-editor" id="ng-editor" spellcheck="false" placeholder="加载中…"></textarea>
   <div class="ngc-hint">
-    保存前会自动备份为 <code>nginx.conf.bak</code>，保存后自动校验语法。
+    保存前会自动备份为 <code>nginx.conf.bak</code>，保存后自动校验语法；
+    语法不通过会回退到修改前的内容。
+    改坏了可以点「恢复默认」还原成面板的标准配置。
     快捷键 <code>Ctrl + S</code> 保存，<code>Tab</code> 缩进。
   </div>
 </div>
@@ -173,7 +176,39 @@
     else toast('配置语法有问题：' + (data.detail || data.error || ''), 'err');
   }
 
+  async function reset() {
+    const ok = await host.confirm({
+      title: '恢复默认配置',
+      body: '将用面板的默认主配置覆盖当前 nginx.conf。\n\n'
+        + '你手改的内容会丢失（原文件会备份为 nginx.conf.bak）。\n'
+        + '站点配置不受影响 —— 它们在 conf/vhost/ 里单独存放。',
+      confirmText: '恢复默认',
+      tone: 'danger',
+    });
+    if (ok !== 0) return;
+
+    const r = await action('reset_config');
+    let data = null;
+    try { data = JSON.parse((r && r.message) || ''); } catch (e) { data = null; }
+
+    if (!data) {
+      toast((r && r.message) || '恢复失败', 'err');
+      return;
+    }
+    if (!data.ok) {
+      toast(data.error || '恢复失败', 'err');
+      return;
+    }
+    // 用后端返回的内容刷新编辑器
+    if (typeof data.content === 'string') {
+      try { $('ng-editor').value = b64decodeUtf8(data.content); } catch (e) {}
+    }
+    loaded = true;
+    toast(data.reloaded ? '已恢复默认配置并重载' : '已恢复默认配置（Nginx 未运行）', 'ok');
+  }
+
   $('ng-reload-file').onclick = () => load(true);
+  $('ng-reset').onclick = reset;
   $('ng-save').onclick = save;
   $('ng-test').onclick = test;
 

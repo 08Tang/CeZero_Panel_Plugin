@@ -172,6 +172,12 @@ title = "校验配置"
 kind = "custom"
 style = "neutral"
 
+[[actions]]
+id = "reset_config"
+title = "恢复默认配置"
+kind = "custom"
+style = "neutral"
+
 # 日志
 [[actions]]
 id = "read_log"

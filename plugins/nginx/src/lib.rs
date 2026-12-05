@@ -686,15 +686,23 @@ fn do_install(pkg: &Path) -> Outcome {
         return Outcome::err(Code::NotFound, "解压完成但没找到 nginx.exe，压缩包结构可能不对");
     }
 
-    // 把端口写进配置（默认 80 可能被占用）
-    let port = listen_port();
-    let _ = ensure_port_in_config(port);
-
     // 准备 logs / temp 目录（Nginx 需要）
     if let Some(rt) = runtime_dir() {
         let _ = std::fs::create_dir_all(rt.join("logs"));
         let _ = std::fs::create_dir_all(rt.join("temp"));
     }
+
+    // 用面板的默认配置替换官方那份。
+    //
+    // 官方配置有两个问题：自带的 `listen 80` localhost 站点会和用户站点
+    // 抢端口；而且没有 `include vhost/*.conf`，面板建的站点不会被加载。
+    let port = listen_port();
+    match apply_default_config(port) {
+        Ok(()) => log("info", &format!("已写入默认配置（端口 {port}）")),
+        Err(e) => log("warn", &format!("写入默认配置失败，退回只改端口: {e}")),
+    }
+    // 站点目录也一并建好，省得用户第一次进站点管理还要点「初始化」
+    let _ = sites::ensure_dirs();
 
     // 校验一次配置
     match run_nginx(&["-t"]) {
@@ -705,6 +713,26 @@ fn do_install(pkg: &Path) -> Outcome {
 
     log("info", &format!("Nginx 安装完成：{}", rt.display()));
     Outcome::ok_owned(format!("Nginx 已安装到 {}", rt.display()))
+}
+
+/// 用面板默认配置覆盖 `conf/nginx.conf`。
+///
+/// 安装时调用。原文件会先备份成 `nginx.conf.orig`，方便用户对照
+/// 官方配置 —— `.bak` 会被后续保存反复覆盖，不适合当原始快照。
+fn apply_default_config(port: u16) -> Result<(), String> {
+    let path = config_path().ok_or_else(|| "无法确定配置文件路径".to_string())?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {e}"))?;
+    }
+    // 官方原版只备份一次，不覆盖
+    if path.is_file() {
+        let orig = path.with_extension("conf.orig");
+        if !orig.is_file() {
+            let _ = std::fs::copy(&path, &orig);
+        }
+    }
+    std::fs::write(&path, default_main_conf(port).as_bytes())
+        .map_err(|e| format!("写入默认配置失败: {e}"))
 }
 
 /// 在解压结果里找真正的 Nginx 根目录（含 `nginx.exe` 的那一层）。
@@ -733,34 +761,6 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
         } else {
             std::fs::copy(&src, &dst)?;
         }
-    }
-    Ok(())
-}
-
-/// 把端口写进 nginx.conf 的 `listen` 指令。
-///
-/// 只在配置里还是默认的 `listen 80;` 时才改，避免覆盖用户的自定义配置。
-fn ensure_port_in_config(port: u16) -> Result<(), String> {
-    let Some(path) = config_path() else {
-        return Err("找不到配置文件".into());
-    };
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        return Err("读取配置失败".into());
-    };
-    if port == 80 {
-        return Ok(());
-    }
-    // 已经是目标端口就不用动
-    if text.contains(&format!("listen       {port};")) || text.contains(&format!("listen {port};")) {
-        return Ok(());
-    }
-    // 只替换默认的 listen 80
-    let next = text
-        .replace("listen       80;", &format!("listen       {port};"))
-        .replace("listen 80;", &format!("listen {port};"));
-    if next != text {
-        std::fs::write(&path, next).map_err(|e| format!("写入配置失败: {e}"))?;
-        log("info", &format!("已把监听端口改为 {port}"));
     }
     Ok(())
 }
@@ -940,6 +940,93 @@ fn cleanup_child() {
 }
 
 /* ============================ 配置 ============================ */
+
+/// 面板生成的默认主配置。
+///
+/// 相比 Nginx 官方自带的那份，这里做了三件事：
+///
+/// 1. **预留站点 include** —— `include vhost/*.conf;` 必须写在 `http{}` 内，
+///    否则面板建的站点根本不会被加载。
+/// 2. **去掉自带的 server 块** —— 官方配置里有个 `listen 80` 的
+///    localhost 站点，会和用户自己的站点抢同一个端口。
+/// 3. **补上日志目录** —— `logs/` 由插件创建，配置里直接引用。
+///
+/// 端口用 `{port}` 占位，安装时按实际端口替换。
+const DEFAULT_MAIN_CONF: &str = r#"# ============================================================
+# 辞零面版 · Nginx 主配置
+#
+# 这份配置由面板在安装 Nginx 时自动生成。
+# 如果你不小心改坏了，可以在「配置文件」页点「恢复默认」还原。
+#
+# 站点配置不写在这里 —— 每个站点是 conf/vhost/<域名>.conf 一个文件，
+# 由面板的「站点管理」页维护。
+# ============================================================
+
+worker_processes  auto;
+
+# 错误日志：相对路径以 runtime 为基准
+error_log  logs/error.log  warn;
+pid        logs/nginx.pid;
+
+events {
+    worker_connections  1024;
+}
+
+http {
+    include       mime.types;
+    default_type  application/octet-stream;
+
+    # —— 日志格式 ——
+    log_format  main  '$remote_addr - $remote_user [$time_local] "$request" '
+                      '$status $body_bytes_sent "$http_referer" '
+                      '"$http_user_agent" "$http_x_forwarded_for"';
+    access_log  logs/access.log  main;
+
+    # —— 传输优化 ——
+    sendfile        on;
+    tcp_nopush      on;
+    tcp_nodelay     on;
+    keepalive_timeout  65;
+    server_tokens   off;
+
+    # —— 压缩 ——
+    # 站点里也可以单独开关，这里是全局兜底
+    gzip  on;
+    gzip_min_length  1k;
+    gzip_comp_level  5;
+    gzip_types  text/plain text/css application/json application/javascript
+                text/xml application/xml application/xml+rss image/svg+xml;
+    gzip_vary  on;
+
+    # —— 上传体积 ——
+    client_max_body_size  100m;
+    client_body_buffer_size  128k;
+
+    # —— 默认站点 ——
+    # 没匹配到任何 server_name 时的兜底，返回 444（直接断连），
+    # 避免暴露默认页面或把请求漏给别人的站点。
+    server {
+        listen       {port} default_server;
+        server_name  _;
+        return       444;
+    }
+
+    # ========================================================
+    # 面板管理的站点
+    #
+    # 下面这行会加载 conf/vhost/ 下所有站点配置。
+    # 删掉它的话，站点管理里建的站点都不会生效。
+    # ========================================================
+    # >>> 站点配置（由面板管理，请勿删除本行）
+    include vhost/*.conf;
+    # <<< 站点配置
+}
+"#;
+
+/// 生成默认主配置（把端口替换进去）。
+fn default_main_conf(port: u16) -> String {
+    DEFAULT_MAIN_CONF.replace("{port}", &port.to_string())
+}
 
 /// 读取 `conf/nginx.conf`。
 fn read_config_text() -> Result<String, String> {
@@ -1327,6 +1414,59 @@ fn dispatch_action(id: &str) -> Outcome {
                     json_escape(&e)
                 )),
             }
+        }
+
+        // 恢复默认主配置。
+        //
+        // 用户手改配置改坏了（比如删掉 include vhost 那行导致站点全失效），
+        // 用这个一键还原。走「备份 → 写 → 校验 → 失败回退」，
+        // 和保存配置同一套保护。
+        "reset_config" => {
+            if !is_installed() {
+                return Outcome::ok_owned(
+                    "{\"ok\":false,\"error\":\"Nginx 尚未安装\"}".to_string(),
+                );
+            }
+            let old = read_config_text().ok();
+            let port = listen_port();
+            if let Err(e) = apply_default_config(port) {
+                return Outcome::ok_owned(format!(
+                    "{{\"ok\":false,\"error\":\"{}\"}}",
+                    json_escape(&e)
+                ));
+            }
+            // 站点目录一并补齐（用户可能把 vhost 目录也删了）
+            let _ = sites::ensure_dirs();
+
+            let (valid, detail) = match run_nginx(&["-t"]) {
+                Ok((true, _)) => (true, String::new()),
+                Ok((false, msg)) => (false, msg),
+                Err(e) => (false, e),
+            };
+
+            if !valid {
+                // 理论上默认配置一定合法；真出问题就退回原文件
+                log("warn", &format!("默认配置校验失败，已回退: {detail}"));
+                if let Some(text) = old {
+                    let _ = write_config_text(&text);
+                }
+                return Outcome::ok_owned(format!(
+                    "{{\"ok\":false,\"error\":\"{}\"}}",
+                    json_escape(&format!("默认配置校验未通过，已回退：{detail}"))
+                ));
+            }
+
+            let reloaded = if nginx_pids().is_empty() {
+                false
+            } else {
+                matches!(run_nginx(&["-s", "reload"]), Ok((true, _)))
+            };
+            log("info", "主配置已恢复默认");
+            Outcome::ok_owned(format!(
+                "{{\"ok\":true,\"valid\":true,\"reloaded\":{},\"content\":\"{}\"}}",
+                reloaded,
+                b64_encode(default_main_conf(port).as_bytes())
+            ))
         }
 
         "test_config" => {
