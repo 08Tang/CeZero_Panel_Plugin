@@ -21,29 +21,51 @@
   }
   .ng-conf-bar .spacer { flex: 1; }
 
-  .ng-editor {
+  /* 注意：类名必须带 ngc- 前缀。
+     面板把所有插件页的样式注入同一个文档，用 .ng-editor 这种
+     通用名字会和站点管理页的弹窗互相污染。 */
+  .ngc-editor {
+    display: block;
     width: 100%;
     resize: vertical;
     background: var(--surface-sunken);
     border: 1px solid var(--line-1);
-    border-radius: var(--radius-sm);
+    border-radius: 17px;
     color: rgba(242, 243, 248, .86);
     outline: none;
-    padding: 13px 15px;
+    padding: 14px 16px;
     font: 12px/1.65 var(--font-mono);
     tab-size: 4;
-    min-height: 320px;
-    max-height: calc(100vh - 360px);
+    min-height: 340px;
+    max-height: calc(100vh - 340px);
+    /* 显式声明可滚动，否则内容超出时看不到滚动条 */
+    overflow-y: auto;
+    overflow-x: auto;
+    box-sizing: border-box;
+    transition: border-color .2s cubic-bezier(.32, .72, 0, 1),
+                box-shadow .2s cubic-bezier(.32, .72, 0, 1);
   }
-  .ng-editor:focus { border-color: var(--line-3); }
-  .ng-editor::-webkit-scrollbar { width: 10px; height: 10px; }
-  .ng-editor::-webkit-scrollbar-thumb {
-    background: var(--line-2);
-    border-radius: 6px;
+  .ngc-editor:focus {
+    border-color: rgba(129, 140, 248, .68);
+    box-shadow: 0 0 0 3.5px rgba(99, 102, 241, .14);
   }
-  .ng-editor::-webkit-scrollbar-thumb:hover { background: var(--line-3); }
 
-  .ng-hint {
+  /* 滚动条：细一点、圆一点，hover 才明显 */
+  .ngc-editor::-webkit-scrollbar { width: 11px; height: 11px; }
+  .ngc-editor::-webkit-scrollbar-track { background: transparent; }
+  .ngc-editor::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, .14);
+    border-radius: 999px;
+    border: 3px solid transparent;
+    background-clip: padding-box;
+  }
+  .ngc-editor::-webkit-scrollbar-thumb:hover {
+    background: rgba(255, 255, 255, .26);
+    background-clip: padding-box;
+  }
+  .ngc-editor::-webkit-scrollbar-corner { background: transparent; }
+
+  .ngc-hint {
     font-size: 11px;
     color: var(--text-4);
     margin-top: 9px;
@@ -60,8 +82,8 @@
     <button class="btn sm primary" id="ng-save">保存</button>
   </div>
 
-  <textarea class="ng-editor" id="ng-editor" spellcheck="false" placeholder="加载中…"></textarea>
-  <div class="ng-hint">
+  <textarea class="ngc-editor" id="ng-editor" spellcheck="false" placeholder="加载中…"></textarea>
+  <div class="ngc-hint">
     保存前会自动备份为 <code>nginx.conf.bak</code>，保存后自动校验语法。
     快捷键 <code>Ctrl + S</code> 保存，<code>Tab</code> 缩进。
   </div>
@@ -123,10 +145,18 @@
       return;
     }
     if (data.ok) {
-      if (data.valid) toast('配置已保存，语法校验通过', 'ok');
-      else toast('配置已保存，但语法有问题：' + (data.detail || ''), 'warn');
+      if (data.reloaded) toast('配置已保存并重载', 'ok');
+      else toast('配置已保存（Nginx 未运行，下次启动生效）', 'ok');
+      // 保存成功后把编辑器内容同步成「后端实际落盘的内容」
+      if (typeof data.content === 'string') {
+        try { $('ng-editor').value = b64decodeUtf8(data.content); } catch (e) {}
+      }
     } else {
-      toast(data.error || '保存失败', 'err');
+      // 后端校验失败会回退原文件，这里把内容也还原成磁盘上的真实内容
+      if (typeof data.content === 'string') {
+        try { $('ng-editor').value = b64decodeUtf8(data.content); } catch (e) {}
+      }
+      toast(data.error || '保存失败，已回退', 'err');
     }
   }
 

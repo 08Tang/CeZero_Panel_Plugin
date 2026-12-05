@@ -52,7 +52,9 @@ mod sites;
 /// 插件 id，必须与 plugin.toml 一致。
 const PLUGIN_ID: &str = "nginx";
 /// 插件版本。
-const PLUGIN_VERSION: &str = "1.0.0";
+const PLUGIN_VERSION: &str = "1.3.0";
+/// 面板版本（仅用于页面展示；面板升级时手动同步）。
+pub(crate) const PANEL_VERSION: &str = "3.11.2";
 
 /// 安装包在插件目录下的候选文件名（按顺序尝试）。
 const PACKAGE_NAMES: &[&str] = &[
@@ -311,7 +313,7 @@ fn nginx_command(exe: &Path) -> Command {
 }
 
 /// 执行一次「短命令」并拿到输出（用于 `-t`、`-s reload` 等）。
-fn run_nginx(args: &[&str]) -> Result<(bool, String), String> {
+pub(crate) fn run_nginx(args: &[&str]) -> Result<(bool, String), String> {
     let exe = nginx_exe().ok_or_else(|| "Nginx 尚未安装".to_string())?;
     let mut cmd = nginx_command(&exe);
     cmd.args(args);
@@ -408,7 +410,7 @@ fn gbk_to_utf8(_bytes: &[u8]) -> Option<String> {
 /// 列出正在运行的 nginx 进程（PID）。
 ///
 /// 走 `tasklist`，不引第三方 crate —— 插件里依赖越少越好。
-fn nginx_pids() -> Vec<u32> {
+pub(crate) fn nginx_pids() -> Vec<u32> {
     let mut pids = Vec::new();
     let Ok(out) = Command::new("tasklist")
         .args(["/FI", "IMAGENAME eq nginx.exe", "/FO", "CSV", "/NH"])
@@ -1279,24 +1281,45 @@ fn dispatch_action(id: &str) -> Outcome {
                     "{\"ok\":false,\"error\":\"待保存的配置内容为空\"}".to_string(),
                 );
             }
+            // 保存前先备份原内容：语法不过就写回去
+            let old = read_config_text().ok();
             match write_config_text(&raw) {
                 Ok(()) => {
-                    log("info", "配置文件已保存（原文件备份为 nginx.conf.bak）");
                     // 保存后立刻校验语法
                     let (valid, detail) = match run_nginx(&["-t"]) {
                         Ok((true, _)) => (true, String::new()),
                         Ok((false, msg)) => (false, msg),
                         Err(e) => (false, e),
                     };
-                    if !valid {
-                        log("warn", &format!("配置校验未通过: {detail}"));
-                    }
-                    // 清掉暂存内容，避免下次误用
                     let _ = set_setting("__conf", "");
+
+                    if !valid {
+                        // 校验失败 → 回退到保存前的内容
+                        log("warn", &format!("配置校验未通过，已回退: {detail}"));
+                        let mut restored = String::new();
+                        if let Some(text) = old {
+                            if write_config_text(&text).is_ok() {
+                                restored = b64_encode(text.as_bytes());
+                            }
+                        }
+                        return Outcome::ok_owned(format!(
+                            "{{\"ok\":false,\"error\":\"{}\",\"content\":\"{}\"}}",
+                            json_escape(&format!("配置校验未通过，已回退到修改前：{detail}")),
+                            restored
+                        ));
+                    }
+
+                    log("info", "配置文件已保存（原文件备份为 nginx.conf.bak）");
+                    // 校验通过 → 如果 Nginx 在跑就重载，让改动立刻生效
+                    let reloaded = if nginx_pids().is_empty() {
+                        false
+                    } else {
+                        matches!(run_nginx(&["-s", "reload"]), Ok((true, _)))
+                    };
                     Outcome::ok_owned(format!(
-                        "{{\"ok\":true,\"valid\":{},\"detail\":\"{}\"}}",
-                        valid,
-                        json_escape(&detail)
+                        "{{\"ok\":true,\"valid\":true,\"detail\":\"\",\"reloaded\":{},\"content\":\"{}\"}}",
+                        reloaded,
+                        b64_encode(raw.as_bytes())
                     ))
                 }
                 Err(e) => Outcome::ok_owned(format!(

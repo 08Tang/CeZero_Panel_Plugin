@@ -1,4 +1,4 @@
-//! 站点管理（虚拟主机）。
+﻿//! 站点管理（虚拟主机）。
 //!
 //! # 目录布局
 //!
@@ -27,13 +27,58 @@
 //! 所以另存一份 `<站点>.json` 到 vhost 目录旁边，conf 从它生成。
 //! 这样页面读到的是结构化数据，不用去解析 conf 文本。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use cezero_plugin_abi::Outcome;
 
 use crate::{config_path, json_escape, log, run_nginx, runtime_dir, set_setting};
 
 /* ============================ 数据模型 ============================ */
+
+/// 一条反向代理规则。
+///
+/// 一个站点可以配多条：`/api` 转后端 A、`/img` 转后端 B，
+/// 其余走静态。路径按前缀匹配。
+#[derive(Debug, Clone)]
+pub struct ProxyRule {
+    /// 匹配路径，如 `/`、`/api`
+    pub path: String,
+    /// 目标地址，如 `http://127.0.0.1:3000`
+    pub pass: String,
+}
+
+impl ProxyRule {
+    pub fn new(path: &str, pass: &str) -> Self {
+        Self {
+            path: path.to_string(),
+            pass: pass.to_string(),
+        }
+    }
+
+    /// 匹配路径规范化：空 → `/`，没有前导斜杠就补上。
+    pub fn normalized_path(&self) -> String {
+        let p = self.path.trim();
+        if p.is_empty() {
+            "/".to_string()
+        } else if p.starts_with('/') {
+            p.to_string()
+        } else {
+            format!("/{p}")
+        }
+    }
+
+    pub fn is_valid(&self) -> bool {
+        !self.pass.trim().is_empty()
+    }
+
+    pub fn to_json(&self) -> String {
+        format!(
+            "{{\"path\":\"{}\",\"pass\":\"{}\"}}",
+            json_escape(&self.normalized_path()),
+            json_escape(self.pass.trim())
+        )
+    }
+}
 
 /// 一个站点的完整配置。
 ///
@@ -74,12 +119,8 @@ pub struct Site {
     pub client_max_body_size: String,
     /// 强制 HTTPS
     pub force_https: bool,
-    /// 是否启用反向代理
-    pub proxy_enabled: bool,
-    /// 反代匹配路径（默认 `/`）
-    pub proxy_path: String,
-    /// 反代目标（空 = 纯静态站）
-    pub proxy_pass: String,
+    /// 反向代理规则（可多条，按顺序生成 location）
+    pub proxies: Vec<ProxyRule>,
     /// 反代时是否转发真实 IP 头
     pub proxy_headers: bool,
     /// 访问日志路径（空 = 用默认）
@@ -171,16 +212,23 @@ impl Site {
                 .unwrap_or("50m")
                 .to_string(),
             force_https: obj.get("force_https").and_then(|v| v.as_bool()).unwrap_or(false),
-            proxy_enabled: obj
-                .get("proxy_enabled")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false),
-            proxy_path: obj
-                .get("proxy_path")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string(),
-            proxy_pass: obj.get("proxy_pass").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            proxies: obj
+                .get("proxies")
+                .and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| {
+                            let o = x.as_object()?;
+                            let path = o.get("path").and_then(|v| v.as_str()).unwrap_or("/");
+                            let pass = o.get("pass").and_then(|v| v.as_str()).unwrap_or("");
+                            if pass.trim().is_empty() {
+                                return None;
+                            }
+                            Some(ProxyRule::new(path, pass))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
             proxy_headers: obj
                 .get("proxy_headers")
                 .and_then(|v| v.as_bool())
@@ -232,9 +280,7 @@ impl Site {
                 "\"expires_days\":{expires},",
                 "\"client_max_body_size\":\"{cmbs}\",",
                 "\"force_https\":{force_https},",
-                "\"proxy_enabled\":{proxy_enabled},",
-                "\"proxy_path\":\"{proxy_path}\",",
-                "\"proxy_pass\":\"{proxy}\",",
+                "\"proxies\":[{proxies}],",
                 "\"proxy_headers\":{proxy_headers},",
                 "\"access_log\":\"{access_log}\",",
                 "\"error_log\":\"{error_log}\",",
@@ -260,9 +306,12 @@ impl Site {
             expires = self.expires_days,
             cmbs = json_escape(&self.client_max_body_size),
             force_https = self.force_https,
-            proxy_enabled = self.proxy_enabled,
-            proxy_path = json_escape(&self.proxy_path),
-            proxy = json_escape(&self.proxy_pass),
+            proxies = self
+                .proxies
+                .iter()
+                .map(|p| p.to_json())
+                .collect::<Vec<_>>()
+                .join(","),
             proxy_headers = self.proxy_headers,
             access_log = json_escape(&self.access_log),
             error_log = json_escape(&self.error_log),
@@ -312,22 +361,18 @@ impl Site {
         list
     }
 
-    /// 实际生效的反代路径（空 = `/`）。
-    pub fn effective_proxy_path(&self) -> String {
-        let p = self.proxy_path.trim();
-        if p.is_empty() {
-            "/".to_string()
-        } else if p.starts_with('/') {
-            p.to_string()
-        } else {
-            // 用户可能只填了 `api`，补上前导斜杠
-            format!("/{p}")
-        }
+    /// 有效（填了目标地址）的反代规则。
+    pub fn active_proxies(&self) -> Vec<&ProxyRule> {
+        self.proxies.iter().filter(|p| p.is_valid()).collect()
     }
 
-    /// 反代是否真正生效：开关打开**且**填了目标地址。
-    pub fn proxy_active(&self) -> bool {
-        self.proxy_enabled && !self.proxy_pass.trim().is_empty()
+    /// 是否整站反代（存在匹配 `/` 的规则）。
+    ///
+    /// 整站反代时不再生成静态 `location /`，否则会冲突。
+    pub fn proxies_whole_site(&self) -> bool {
+        self.active_proxies()
+            .iter()
+            .any(|p| p.normalized_path() == "/")
     }
 
     /// 默认证书路径（相对 `runtime/conf`）：`cert/<站点>.pem`。
@@ -511,11 +556,10 @@ pub fn load_site(id: &str) -> Result<Site, String> {
     Site::from_json(&text)
 }
 
-/// 保存站点：写元数据 + 生成 conf。
+/// 保存站点：写元数据 + 生成 conf，校验失败自动回退。
 ///
-/// 顺序很重要：先写 conf（内容错了 Nginx 会报错），
-/// 再写元数据（元数据是「面板认为的真相」）。反过来的话，
-/// conf 写失败会导致元数据和实际配置不一致。
+/// 流程是「备份 → 写盘 → `nginx -t` → 通过就留、失败就回退」。
+/// 这样用户改坏了配置也不会把线上站点搞挂。
 pub fn save_site(site: &Site) -> Result<(), String> {
     validate_id(&site.id)?;
     if site.domains.is_empty() {
@@ -526,40 +570,51 @@ pub fn save_site(site: &Site) -> Result<(), String> {
     }
     ensure_dirs()?;
 
-    // 根目录没填：自动用默认位置并建好，省得用户先去建目录
-    if site.root.trim().is_empty() {
-        let dir = PathBuf::from(site.effective_root());
-        if let Err(e) = std::fs::create_dir_all(&dir) {
-            return Err(format!("创建站点根目录 {} 失败: {e}", dir.display()));
+    // 根目录：没填就用默认位置；首次创建时顺便放两个占位页
+    let root_dir = PathBuf::from(site.effective_root());
+    let is_new = !root_dir.is_dir();
+    if let Err(e) = std::fs::create_dir_all(&root_dir) {
+        return Err(format!("创建站点根目录 {} 失败: {e}", root_dir.display()));
+    }
+    if is_new {
+        seed_site_files(&root_dir, site);
+    }
+
+    // 反代规则：每条都得有目标地址
+    for rule in &site.proxies {
+        if rule.pass.trim().is_empty() && !rule.path.trim().is_empty() {
+            return Err(format!(
+                "反向代理规则 {} 缺少目标地址",
+                rule.normalized_path()
+            ));
         }
     }
 
-    // 反代开关打开但没填目标：这是配置错误，早点报出来
-    if site.proxy_enabled && site.proxy_pass.trim().is_empty() {
-        return Err("已开启反向代理，必须填写代理目标地址".into());
-    }
-
-    // 1. 生成并写入 conf
+    // 1. 生成 conf 内容（先不落盘，等备份做好）
     let conf = render_conf(site);
     let conf_path = site_conf_path(&site.id, site.enabled).ok_or("无法确定配置路径")?;
+    let meta_path = site_meta_path(&site.id).ok_or("无法确定元数据路径")?;
+    let meta_text = site.to_json();
 
-    // 如果启用状态变了，先把旧文件删掉（避免 .conf 和 .conf.disabled 并存）
-    let other = site_conf_path(&site.id, !site.enabled);
-    if let Some(p) = other {
+    // 2. 备份现有文件，供校验失败时回退
+    let backup = Backup::take(&[&conf_path, &meta_path])?;
+
+    // 3. 写入
+    if let Err(e) = std::fs::write(&conf_path, conf.as_bytes()) {
+        backup.restore();
+        return Err(format!("写入 {} 失败: {e}", conf_path.display()));
+    }
+    // 启用状态变了：删掉另一种后缀的文件，避免两份并存
+    if let Some(p) = site_conf_path(&site.id, !site.enabled) {
         let _ = std::fs::remove_file(p);
     }
+    if let Err(e) = std::fs::write(&meta_path, meta_text.as_bytes()) {
+        backup.restore();
+        return Err(format!("写入 {} 失败: {e}", meta_path.display()));
+    }
 
-    std::fs::write(&conf_path, conf.as_bytes())
-        .map_err(|e| format!("写入 {} 失败: {e}", conf_path.display()))?;
-
-    // 2. 写元数据
-    let meta = site_meta_path(&site.id).ok_or("无法确定元数据路径")?;
-    std::fs::write(&meta, site.to_json().as_bytes())
-        .map_err(|e| format!("写入 {} 失败: {e}", meta.display()))?;
-
-    // 3. 伪静态规则（有就写，没有就删旧的）
-    let rewrite_path = rewrite_dir().map(|d| d.join(format!("{}.conf", site.id)));
-    if let Some(p) = rewrite_path {
+    // 4. 伪静态规则（有就写，没有就删旧的）
+    if let Some(p) = rewrite_dir().map(|d| d.join(format!("{}.conf", site.id))) {
         if site.rewrite.trim().is_empty() {
             let _ = std::fs::remove_file(&p);
         } else if let Some(body) = rewrite_body(&site.rewrite) {
@@ -567,8 +622,245 @@ pub fn save_site(site: &Site) -> Result<(), String> {
         }
     }
 
+    // 5. 校验语法：不过就回退，让用户的配置保持原样
+    let (valid, detail) = check_config();
+    if !valid {
+        backup.restore();
+        log("warn", &format!("站点 {} 配置校验失败，已回退", site.id));
+        return Err(format!("配置校验未通过，已回退到修改前：{detail}"));
+    }
+
+    // 6. 校验通过 → 保留备份作为 .bak，然后重载
+    backup.commit();
     log("info", &format!("站点 {} 已保存", site.id));
     Ok(())
+}
+
+/// 文件备份：保存前把原内容读进内存，失败时写回去。
+///
+/// 只备份站点自己的一两个小文件（conf + json），内存开销可忽略。
+struct Backup {
+    /// (路径, 原内容)。原文件不存在时内容为 `None`。
+    items: Vec<(PathBuf, Option<Vec<u8>>)>,
+}
+
+impl Backup {
+    fn take(paths: &[&PathBuf]) -> Result<Self, String> {
+        let mut items = Vec::with_capacity(paths.len());
+        for p in paths {
+            let old = if p.is_file() {
+                match std::fs::read(p) {
+                    Ok(b) => Some(b),
+                    Err(e) => return Err(format!("备份 {} 失败: {e}", p.display())),
+                }
+            } else {
+                None
+            };
+            items.push(((*p).clone(), old));
+        }
+        Ok(Self { items })
+    }
+
+    /// 回退：有原内容就写回，原本不存在的就删掉。
+    fn restore(&self) {
+        for (path, old) in &self.items {
+            match old {
+                Some(bytes) => {
+                    let _ = std::fs::write(path, bytes);
+                }
+                None => {
+                    let _ = std::fs::remove_file(path);
+                }
+            }
+        }
+    }
+
+    /// 提交：把原 conf 内容另存为 `.bak`，方便用户手动对照。
+    fn commit(&self) {
+        for (path, old) in &self.items {
+            if path.extension().and_then(|s| s.to_str()) != Some("conf") {
+                continue;
+            }
+            if let Some(bytes) = old {
+                let bak = path.with_extension("conf.bak");
+                let _ = std::fs::write(bak, bytes);
+            }
+        }
+    }
+}
+
+/// 新建站点时往根目录放两个占位页。
+///
+/// 只在目录**原本不存在**时调用，不会覆盖用户已有文件。
+fn seed_site_files(root: &Path, site: &Site) {
+    let name = site.display_name().to_string();
+    let domains = site.domains.join(" · ");
+    let created = crate::now_unix_string();
+    let date = format_unix_date(&created);
+
+    let index = format!(
+        r#"<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{name}</title>
+<style>
+  :root {{ color-scheme: dark; }}
+  * {{ box-sizing: border-box; }}
+  body {{
+    margin: 0; min-height: 100vh;
+    display: grid; place-items: center;
+    background: radial-gradient(1200px 600px at 50% -10%, #1b2436 0%, #0c1017 60%);
+    color: #e8ecf4;
+    font: 15px/1.7 -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+  }}
+  .card {{
+    max-width: 560px; padding: 44px 40px; text-align: center;
+    border: 1px solid rgba(255,255,255,.09); border-radius: 28px;
+    background: linear-gradient(180deg, rgba(30,38,54,.9), rgba(18,23,32,.9));
+    box-shadow: 0 24px 64px rgba(0,0,0,.55);
+  }}
+  .dot {{
+    width: 52px; height: 52px; margin: 0 auto 20px; border-radius: 50%;
+    background: radial-gradient(circle at 32% 28%, #5eead4, #0ea5e9 62%, #4f46e5);
+    box-shadow: 0 0 0 8px rgba(14,165,233,.12);
+  }}
+  h1 {{ margin: 0 0 8px; font-size: 21px; font-weight: 600; letter-spacing: .2px; }}
+  p {{ margin: 6px 0; color: #94a3b8; font-size: 13.5px; }}
+  code {{
+    font-family: ui-monospace, Consolas, monospace; font-size: 12.5px;
+    background: rgba(255,255,255,.06); padding: 2px 7px; border-radius: 6px;
+    color: #cbd5e1;
+  }}
+  .meta {{
+    margin-top: 26px; padding-top: 18px;
+    border-top: 1px solid rgba(255,255,255,.07);
+    font-size: 11.5px; color: #64748b; line-height: 2;
+  }}
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="dot"></div>
+    <h1>站点创建成功</h1>
+    <p>{domains}</p>
+    <p>把网站文件放进 <code>{root}</code> 即可访问。</p>
+    <div class="meta">
+      创建时间 {date}<br>
+      由 CeZero Panel 创建 · Nginx 驱动
+    </div>
+  </div>
+</body>
+</html>
+"#,
+        name = html_escape(&name),
+        domains = html_escape(&domains),
+        root = html_escape(&root.to_string_lossy()),
+        date = date,
+    );
+
+    let not_found = r#"<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>404 · 页面不存在</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh;
+    display: grid; place-items: center;
+    background: radial-gradient(1200px 600px at 50% -10%, #1b2436 0%, #0c1017 60%);
+    color: #e8ecf4;
+    font: 15px/1.7 -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+  }
+  .card {
+    max-width: 520px; padding: 44px 40px; text-align: center;
+    border: 1px solid rgba(255,255,255,.09); border-radius: 28px;
+    background: linear-gradient(180deg, rgba(30,38,54,.9), rgba(18,23,32,.9));
+    box-shadow: 0 24px 64px rgba(0,0,0,.55);
+  }
+  .code {
+    font-size: 68px; font-weight: 700; letter-spacing: -2px;
+    background: linear-gradient(135deg, #67e8f9, #818cf8 60%, #c084fc);
+    -webkit-background-clip: text; background-clip: text;
+    -webkit-text-fill-color: transparent;
+    line-height: 1.1; margin-bottom: 6px;
+  }
+  h1 { margin: 0 0 10px; font-size: 18px; font-weight: 600; }
+  p { margin: 0; color: #94a3b8; font-size: 13.5px; }
+  a {
+    display: inline-block; margin-top: 22px; padding: 9px 20px;
+    border-radius: 999px; text-decoration: none; font-size: 13px;
+    color: #0c1017; background: linear-gradient(135deg, #7dd3fc, #a5b4fc);
+    font-weight: 600;
+  }
+  .meta {
+    margin-top: 26px; padding-top: 18px;
+    border-top: 1px solid rgba(255,255,255,.07);
+    font-size: 11.5px; color: #64748b;
+  }
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="code">404</div>
+    <h1>页面不存在</h1>
+    <p>你访问的地址没有找到对应的内容。</p>
+    <a href="/">返回首页</a>
+    <div class="meta">由 CeZero Panel 创建 · Nginx 驱动</div>
+  </div>
+</body>
+</html>
+"#;
+
+    let _ = std::fs::write(root.join("index.html"), index.as_bytes());
+    let _ = std::fs::write(root.join("404.html"), not_found.as_bytes());
+}
+
+/// 把 Unix 秒格式化成 `YYYY-MM-DD HH:MM:SS`（UTC+8）。
+fn format_unix_date(unix: &str) -> String {
+    let Ok(secs) = unix.trim().parse::<i64>() else {
+        return String::new();
+    };
+    // 只做展示用，用简单的民用历算法，不引 chrono
+    let local = secs + 8 * 3600;
+    let days = local.div_euclid(86400);
+    let rem = local.rem_euclid(86400);
+    let (y, m, d) = civil_from_days(days);
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+        y,
+        m,
+        d,
+        rem / 3600,
+        (rem % 3600) / 60,
+        rem % 60
+    )
+}
+
+/// 天数（1970-01-01 起）→ (年, 月, 日)。Howard Hinnant 的算法。
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+/// HTML 转义（只处理放进标签体的场景）。
+fn html_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
 /// 删除站点：conf + 元数据 + 伪静态 + 证书目录。
@@ -773,26 +1065,27 @@ pub fn render_conf(site: &Site) -> String {
 
     // —— 主 location：反代 or 静态 ——
     out.push('\n');
-    if site.proxy_active() {
-        let path = site.effective_proxy_path();
-        let target = site.proxy_pass.trim();
-        // 目标地址末尾的斜杠要保留，否则 `location /api/` + `proxy_pass
-        // http://host` 会把 `/api/` 前缀丢掉。
+    let proxies = site.active_proxies();
+    if !proxies.is_empty() {
         out.push_str("    # 反向代理\n");
-        out.push_str(&format!("    location {path} {{\n"));
-        out.push_str(&format!("        proxy_pass {target};\n"));
-        if site.proxy_headers {
-            out.push_str("        proxy_set_header Host $host;\n");
-            out.push_str("        proxy_set_header X-Real-IP $remote_addr;\n");
-            out.push_str(
-                "        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n",
-            );
-            out.push_str("        proxy_set_header X-Forwarded-Proto $scheme;\n");
+        for rule in &proxies {
+            let path = rule.normalized_path();
+            let target = rule.pass.trim();
+            out.push_str(&format!("    location {path} {{\n"));
+            out.push_str(&format!("        proxy_pass {target};\n"));
+            if site.proxy_headers {
+                out.push_str("        proxy_set_header Host $host;\n");
+                out.push_str("        proxy_set_header X-Real-IP $remote_addr;\n");
+                out.push_str(
+                    "        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n",
+                );
+                out.push_str("        proxy_set_header X-Forwarded-Proto $scheme;\n");
+            }
+            out.push_str("        proxy_http_version 1.1;\n");
+            out.push_str("        proxy_set_header Upgrade $http_upgrade;\n");
+            out.push_str("        proxy_set_header Connection \"upgrade\";\n");
+            out.push_str("    }\n");
         }
-        out.push_str("        proxy_http_version 1.1;\n");
-        out.push_str("        proxy_set_header Upgrade $http_upgrade;\n");
-        out.push_str("        proxy_set_header Connection \"upgrade\";\n");
-        out.push_str("    }\n");
     }
 
     // —— PHP ——
@@ -820,11 +1113,15 @@ pub fn render_conf(site: &Site) -> String {
 
     // —— 静态 ——
     //
-    // 反代只占了一部分路径时，剩下的还得走静态文件。
-    if !site.proxy_active() || site.effective_proxy_path() != "/" {
+    // 整站反代时不再生成，否则两个 location / 会冲突。
+    if !site.proxies_whole_site() {
         out.push_str("    location / {\n");
-        // 开了 PHP 时回落到 index.php，否则 index.html
-        let fallback = if site.php { "/index.php" } else { "/index.html" };
+        // 纯静态站点：找不到就 404，让 error_page 生效。
+        //
+        // 不能回落到 /index.html —— 那样任何路径都会返回首页内容
+        // （状态码 200），自定义 404 页永远没机会出现。
+        // 只有 SPA（伪静态选 vue）才需要回落到 index。
+        let fallback = if site.php { "/index.php" } else { "=404" };
         out.push_str(&format!("        try_files $uri $uri/ {fallback};\n"));
         out.push_str("    }\n");
     }
@@ -1117,22 +1414,59 @@ pub fn action_list() -> Outcome {
             let items = sites
                 .iter()
                 .map(|s| {
-                    // 列表里带上显示名，页面不用自己算
+                    // 列表里带上显示名、创建时间、可访问地址
                     format!(
-                        "{},\"display\":\"{}\"}}",
+                        "{},\"display\":\"{}\",\"created\":\"{}\",\"urls\":{}}}",
                         s.to_json().trim_end_matches('}'),
-                        json_escape(s.display_name())
+                        json_escape(s.display_name()),
+                        json_escape(&format_unix_date(&s.created_at)),
+                        site_urls_json(s)
                     )
                 })
                 .collect::<Vec<_>>()
                 .join(",");
-            Outcome::ok_owned(format!("{{\"ok\":true,\"sites\":[{items}]}}"))
+            Outcome::ok_owned(format!(
+                "{{\"ok\":true,\"sites\":[{items}],\"env\":{}}}",
+                env_json()
+            ))
         }
         Err(e) => Outcome::ok_owned(format!(
             "{{\"ok\":false,\"error\":\"{}\"}}",
             json_escape(&e)
         )),
     }
+}
+
+/// 一个站点可以访问的地址列表。
+///
+/// 每个域名 × 每种可用协议各一条，带端口。页面用它做「打开网址」
+/// 的下拉菜单：只有一个就直接开，多个就列出来选。
+fn site_urls_json(site: &Site) -> String {
+    let mut out = Vec::new();
+    // HTTP 总是可用（除非开了强制跳转且没有其它域名）
+    for d in &site.domains {
+        out.push(format!(
+            "{{\"scheme\":\"http\",\"url\":\"http://{}:{}\",\"label\":\"http://{}:{}\"}}",
+            d, site.port, d, site.port
+        ));
+        if site.ssl {
+            out.push(format!(
+                "{{\"scheme\":\"https\",\"url\":\"https://{}:{}\",\"label\":\"https://{}:{}\"}}",
+                d, site.ssl_port, d, site.ssl_port
+            ));
+        }
+    }
+    format!("[{}]", out.join(","))
+}
+
+/// 运行环境信息（版本号等），显示在页面底部。
+fn env_json() -> String {
+    format!(
+        "{{\"panel\":\"{}\",\"nginx\":\"{}\",\"plugin\":\"{}\"}}",
+        json_escape(crate::PANEL_VERSION),
+        json_escape(&crate::nginx_version()),
+        json_escape(crate::PLUGIN_VERSION),
+    )
 }
 
 /// `sites_get`：读单个站点。参数走设置 `__site_id`。
@@ -1213,13 +1547,12 @@ pub fn action_save() -> Outcome {
 
     match save_site(&site) {
         Ok(()) => {
-            // 改完立刻校验语法，把错误当场告诉用户
-            let (valid, detail) = check_config();
+            // 配置已经写盘且语法通过，让 Nginx 真正加载它
+            let reloaded = reload_if_running();
             Outcome::ok_owned(format!(
-                "{{\"ok\":true,\"id\":\"{}\",\"valid\":{},\"detail\":\"{}\"}}",
+                "{{\"ok\":true,\"id\":\"{}\",\"valid\":true,\"detail\":\"\",\"reloaded\":{}}}",
                 json_escape(&site.id),
-                valid,
-                json_escape(&detail)
+                reloaded
             ))
         }
         Err(e) => Outcome::ok_owned(format!(
@@ -1229,16 +1562,43 @@ pub fn action_save() -> Outcome {
     }
 }
 
+/// Nginx 在跑就重载配置，返回是否真的重载了。
+///
+/// 保存站点后必须重载，否则改了配置也不生效。没在跑就跳过 ——
+/// 下次启动会自动读到新配置。
+fn reload_if_running() -> bool {
+    if crate::nginx_pids().is_empty() {
+        return false;
+    }
+    match crate::run_nginx(&["-s", "reload"]) {
+        Ok((true, _)) => {
+            log("info", "配置已重载");
+            true
+        }
+        Ok((false, msg)) => {
+            log("warn", &format!("重载失败：{msg}"));
+            false
+        }
+        Err(e) => {
+            log("warn", &format!("重载失败：{e}"));
+            false
+        }
+    }
+}
+
 /// `sites_delete`：删除站点。参数走设置 `__site_id`。
 pub fn action_delete() -> Outcome {
     let Some(id) = crate::get_setting("__site_id") else {
         return Outcome::ok_owned("{\"ok\":false,\"error\":\"缺少站点标识\"}".into());
     };
     match delete_site(&id) {
-        Ok(()) => Outcome::ok_owned(format!(
-            "{{\"ok\":true,\"id\":\"{}\"}}",
-            json_escape(&id)
-        )),
+        Ok(()) => {
+            reload_if_running();
+            Outcome::ok_owned(format!(
+                "{{\"ok\":true,\"id\":\"{}\"}}",
+                json_escape(&id)
+            ))
+        }
         Err(e) => Outcome::ok_owned(format!(
             "{{\"ok\":false,\"error\":\"{}\"}}",
             json_escape(&e)
@@ -1257,13 +1617,12 @@ pub fn action_toggle() -> Outcome {
 
     match toggle_site(&id, enabled) {
         Ok(()) => {
-            let (valid, detail) = check_config();
+            let reloaded = reload_if_running();
             Outcome::ok_owned(format!(
-                "{{\"ok\":true,\"id\":\"{}\",\"enabled\":{},\"valid\":{},\"detail\":\"{}\"}}",
+                "{{\"ok\":true,\"id\":\"{}\",\"enabled\":{},\"valid\":true,\"detail\":\"\",\"reloaded\":{}}}",
                 json_escape(&id),
                 enabled,
-                valid,
-                json_escape(&detail)
+                reloaded
             ))
         }
         Err(e) => Outcome::ok_owned(format!(
@@ -1450,9 +1809,7 @@ mod tests {
             expires_days: 30,
             client_max_body_size: "50m".into(),
             force_https: false,
-            proxy_enabled: false,
-            proxy_path: String::new(),
-            proxy_pass: String::new(),
+            proxies: Vec::new(),
             proxy_headers: true,
             access_log: String::new(),
             error_log: String::new(),
@@ -1510,46 +1867,72 @@ mod tests {
     #[test]
     fn render_proxy_site() {
         let mut s = sample();
-        s.proxy_enabled = true;
-        s.proxy_pass = "http://127.0.0.1:3000".into();
+        s.proxies = vec![ProxyRule::new("/", "http://127.0.0.1:3000")];
         let c = render_conf(&s);
         assert!(c.contains("proxy_pass http://127.0.0.1:3000;"));
         assert!(c.contains("proxy_set_header Host $host;"));
-        // 整站反代（默认路径 /）不该再写静态的 try_files
+        // 整站反代（路径 /）不该再写静态的 try_files
         assert!(!c.contains("try_files"), "整站反代不该有 try_files:\n{c}");
     }
 
     #[test]
-    fn render_proxy_switch_off_ignores_target() {
-        // 开关关掉时，即使残留了目标地址也不能生成反代
+    fn render_proxy_empty_rule_ignored() {
+        // 只有路径没目标：不该生成反代
         let mut s = sample();
-        s.proxy_enabled = false;
-        s.proxy_pass = "http://127.0.0.1:3000".into();
+        s.proxies = vec![ProxyRule::new("/api", "")];
         let c = render_conf(&s);
-        assert!(!c.contains("proxy_pass"), "开关关闭不该生成反代:\n{c}");
-        assert!(c.contains("try_files $uri $uri/ /index.html;"));
+        assert!(!c.contains("proxy_pass"), "空目标不该生成反代:\n{c}");
+        assert!(c.contains("try_files $uri $uri/ =404;"));
     }
 
     #[test]
     fn render_proxy_sub_path() {
         // 只代理 /api 时，其余路径仍走静态
         let mut s = sample();
-        s.proxy_enabled = true;
-        s.proxy_path = "/api".into();
-        s.proxy_pass = "http://127.0.0.1:3000".into();
+        s.proxies = vec![ProxyRule::new("/api", "http://127.0.0.1:3000")];
         let c = render_conf(&s);
         assert!(c.contains("location /api {"), "反代路径没生效:\n{c}");
         assert!(c.contains("location / {"), "子路径反代时仍需静态 location:\n{c}");
-        assert!(c.contains("try_files $uri $uri/ /index.html;"));
+        assert!(c.contains("try_files $uri $uri/ =404;"));
+    }
+
+    #[test]
+    fn render_multiple_proxies() {
+        // 多条规则：各自生成 location，其余走静态
+        let mut s = sample();
+        s.proxies = vec![
+            ProxyRule::new("/api", "http://127.0.0.1:3000"),
+            ProxyRule::new("/img", "http://127.0.0.1:4000"),
+        ];
+        let c = render_conf(&s);
+        assert!(c.contains("location /api {"), "{c}");
+        assert!(c.contains("location /img {"), "{c}");
+        assert!(c.contains("proxy_pass http://127.0.0.1:3000;"), "{c}");
+        assert!(c.contains("proxy_pass http://127.0.0.1:4000;"), "{c}");
+        assert!(c.contains("location / {"), "多条子路径仍需静态 location:\n{c}");
+        // 大括号必须配平
+        assert_eq!(c.matches('{').count(), c.matches('}').count(), "{c}");
     }
 
     #[test]
     fn proxy_path_gets_leading_slash() {
+        assert_eq!(ProxyRule::new("api/v1", "x").normalized_path(), "/api/v1");
+        assert_eq!(ProxyRule::new("  ", "x").normalized_path(), "/");
+        assert_eq!(ProxyRule::new("", "x").normalized_path(), "/");
+    }
+
+    #[test]
+    fn proxy_rule_json_roundtrip() {
         let mut s = sample();
-        s.proxy_path = "api/v1".into();
-        assert_eq!(s.effective_proxy_path(), "/api/v1");
-        s.proxy_path = "  ".into();
-        assert_eq!(s.effective_proxy_path(), "/");
+        s.proxies = vec![
+            ProxyRule::new("/api", "http://127.0.0.1:3000"),
+            ProxyRule::new("/", "http://127.0.0.1:8080"),
+        ];
+        let back = Site::from_json(&s.to_json()).expect("应能解析回来");
+        assert_eq!(back.proxies.len(), 2);
+        assert_eq!(back.proxies[0].path, "/api");
+        assert_eq!(back.proxies[0].pass, "http://127.0.0.1:3000");
+        assert_eq!(back.proxies[1].path, "/");
     }
 
     #[test]

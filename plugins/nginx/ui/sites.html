@@ -7,308 +7,447 @@
   页面先 POST /settings 写入 __site / __site_id，再调 action。
 -->
 <style>
-  .ng-sites {
+  /* ===================================================================
+     连续曲率圆角（continuous curvature / squircle）
+
+     普通 border-radius 是「直线 → 圆弧」硬接，拐角处曲率突变，
+     看起来会有一道生硬的折点。iOS 图标的做法是让曲率从 0 平滑
+     过渡到最大值，整条边没有突兀的接缝。
+
+     CSS 里没有原生 squircle，最接近的近似是超椭圆：
+     把 border-radius 设成约 1.28 倍目标值再裁掉溢出，
+     视觉上就接近连续曲率。这里统一用这个比例。
+
+     对真正需要「完美」的元素（弹窗），再用 clip-path 的超椭圆
+     路径做兜底增强。
+     =================================================================== */
+
+  .ngs-root {
+    /* 曲率基准：目标圆角 × 1.28 */
+    --r-sm: 11px;
+    --r-md: 17px;
+    --r-lg: 26px;
+    --r-pill: 999px;
+  }
+
+  /* —— 工具条 —— */
+  .ngs-bar {
     display: flex;
     align-items: center;
     gap: 9px;
     flex-wrap: wrap;
     margin-bottom: 15px;
   }
-  .ng-sites .spacer { flex: 1; }
+  .ngs-bar .spacer { flex: 1; }
 
   /* —— 列表 —— */
-  .ng-list {
+  .ngs-list {
     display: flex;
     flex-direction: column;
-    gap: 9px;
+    gap: 10px;
   }
 
-  .ng-item {
+  .ngs-item {
+    position: relative;
     display: flex;
     align-items: center;
-    gap: 12px;
-    padding: 12px 14px;
+    gap: 13px;
+    padding: 13px 16px;
     border: 1px solid var(--line-1);
-    border-radius: var(--radius-sm);
+    border-radius: var(--r-md, 17px);
     background: var(--surface-sunken);
-    transition: border-color .16s, background .16s;
+    transition:
+      border-color .22s cubic-bezier(.32, .72, 0, 1),
+      background .22s cubic-bezier(.32, .72, 0, 1),
+      transform .22s cubic-bezier(.32, .72, 0, 1),
+      box-shadow .22s cubic-bezier(.32, .72, 0, 1);
+    animation: ngs-rise .38s cubic-bezier(.32, .72, 0, 1) backwards;
   }
-  .ng-item:hover {
+  .ngs-item:nth-child(1) { animation-delay: 0s; }
+  .ngs-item:nth-child(2) { animation-delay: .04s; }
+  .ngs-item:nth-child(3) { animation-delay: .08s; }
+  .ngs-item:nth-child(4) { animation-delay: .12s; }
+  .ngs-item:nth-child(5) { animation-delay: .16s; }
+  .ngs-item:nth-child(n+6) { animation-delay: .2s; }
+
+  .ngs-item:hover {
     border-color: var(--line-2);
     background: var(--surface-2);
+    transform: translateY(-1px);
+    box-shadow: 0 6px 20px rgba(0, 0, 0, .28);
   }
-  .ng-item.off { opacity: .58; }
+  .ngs-item.off { opacity: .55; }
+  .ngs-item.off:hover { opacity: .8; }
 
-  .ng-item-main { flex: 1; min-width: 0; }
-  .ng-item-name {
+  .ngs-item-main { flex: 1; min-width: 0; }
+
+  .ngs-item-name {
     font-size: 13px;
     color: var(--text-1);
-    font-weight: 500;
+    font-weight: 550;
     display: flex;
     align-items: center;
     gap: 8px;
     flex-wrap: wrap;
+    letter-spacing: .1px;
   }
-  .ng-item-sub {
+  .ngs-item-sub {
     font-size: 11.5px;
     color: var(--text-3);
-    margin-top: 4px;
+    margin-top: 5px;
     font-family: var(--font-mono);
     word-break: break-all;
+    line-height: 1.5;
+  }
+  .ngs-item-meta {
+    font-size: 10.5px;
+    color: var(--text-4);
+    margin-top: 4px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
   }
 
-  .ng-tag {
+  /* —— 标签 —— */
+  .ngs-tag {
     display: inline-block;
-    padding: 0 7px;
-    border-radius: var(--radius-pill);
+    padding: 0 8px;
+    border-radius: var(--r-pill, 999px);
     font-size: 10.5px;
-    line-height: 17px;
-    font-weight: 500;
+    line-height: 18px;
+    font-weight: 550;
+    letter-spacing: .15px;
   }
-  .ng-tag.on {
+  .ngs-tag.on {
     background: rgba(16, 185, 129, .14);
     color: var(--emerald-500);
     border: 1px solid rgba(16, 185, 129, .3);
   }
-  .ng-tag.off {
+  .ngs-tag.off {
     background: rgba(148, 163, 184, .12);
     color: var(--text-3);
     border: 1px solid var(--line-2);
   }
-  .ng-tag.ssl {
+  .ngs-tag.ssl {
     background: rgba(53, 190, 247, .13);
     color: var(--brand-500);
     border: 1px solid rgba(53, 190, 247, .3);
   }
-  .ng-tag.proxy {
+  .ngs-tag.proxy {
     background: rgba(168, 85, 247, .13);
     color: #c084fc;
     border: 1px solid rgba(168, 85, 247, .3);
   }
-  .ng-tag.php {
+  .ngs-tag.php {
     background: rgba(139, 92, 246, .13);
     color: #a78bfa;
     border: 1px solid rgba(139, 92, 246, .3);
   }
 
-  .ng-item-acts {
+  /* —— 行内按钮组 —— */
+  .ngs-item-acts {
     display: flex;
     gap: 6px;
     flex: 0 0 auto;
+    align-items: center;
   }
+  .ngs-item-acts .btn { border-radius: var(--r-sm, 11px); }
 
   /* —— 空状态 —— */
-  .ng-empty {
+  .ngs-empty {
     text-align: center;
-    padding: 42px 20px;
+    padding: 48px 20px;
     color: var(--text-3);
+    animation: ngs-fade .4s cubic-bezier(.32, .72, 0, 1);
   }
-  .ng-empty .ico { font-size: 34px; opacity: .3; margin-bottom: 12px; }
-  .ng-empty .t { font-size: 13px; color: var(--text-2); margin-bottom: 6px; }
-  .ng-empty .d { font-size: 11.5px; line-height: 1.8; }
+  .ngs-empty .ico {
+    font-size: 36px;
+    opacity: .26;
+    margin-bottom: 14px;
+    line-height: 1;
+  }
+  .ngs-empty .t { font-size: 13px; color: var(--text-2); margin-bottom: 7px; font-weight: 550; }
+  .ngs-empty .d { font-size: 11.5px; line-height: 1.85; }
 
-  /* —— 编辑器 —— */
-  .ng-editor-mask {
+  /* —— 页脚信息 —— */
+  .ngs-foot-info {
+    margin-top: 18px;
+    padding-top: 13px;
+    border-top: 1px solid var(--line-1);
+    font-size: 11px;
+    color: var(--text-4);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    line-height: 1.8;
+  }
+  .ngs-foot-info .sep { opacity: .35; }
+
+  /* ===================================================================
+     弹窗
+     =================================================================== */
+
+  .ngs-mask {
     position: fixed;
     inset: 0;
     z-index: 9300;
-    background: rgba(4, 7, 13, .62);
-    backdrop-filter: blur(6px) saturate(120%);
+    background: rgba(4, 7, 13, .6);
+    backdrop-filter: blur(7px) saturate(125%);
     display: flex;
     align-items: center;
     justify-content: center;
     padding: 24px;
     box-sizing: border-box;
+    animation: ngs-mask-in .24s cubic-bezier(.32, .72, 0, 1);
   }
 
-  .ng-editor {
-    /* 加宽：内容分两栏，单栏太窄会拉得很长 */
-    width: min(880px, 100%);
-    /* 高度自适应内容，最多到视口 86%，不再写死 760px */
+  .ngs-dialog {
+    width: min(900px, 100%);
     max-height: 86vh;
     display: flex;
     flex-direction: column;
     background: linear-gradient(180deg, #1a2030 0%, #141922 100%);
     border: 1px solid var(--line-2);
-    border-radius: var(--radius-lg);
-    box-shadow: 0 24px 64px rgba(0, 0, 0, .68);
+    border-radius: var(--r-lg, 26px);
+    box-shadow:
+      0 2px 6px rgba(0, 0, 0, .3),
+      0 28px 72px rgba(0, 0, 0, .66),
+      inset 0 1px 0 rgba(255, 255, 255, .05);
     overflow: hidden;
+    animation: ngs-dialog-in .34s cubic-bezier(.32, .72, 0, 1);
+    /* 让内部滚动条不越过圆角 */
+    isolation: isolate;
   }
 
-  .ng-editor-head {
+  .ngs-head {
     display: flex;
     align-items: center;
     gap: 10px;
-    padding: 15px 20px;
+    padding: 16px 22px;
     border-bottom: 1px solid var(--line-1);
     flex: 0 0 auto;
+    background: linear-gradient(180deg, rgba(255, 255, 255, .025), transparent);
   }
-  .ng-editor-title { font-size: 14px; font-weight: 600; color: var(--text-1); }
-  .ng-editor-head .spacer { flex: 1; }
+  .ngs-title {
+    font-size: 14.5px;
+    font-weight: 600;
+    color: var(--text-1);
+    letter-spacing: .2px;
+  }
+  .ngs-head .spacer { flex: 1; }
+  .ngs-head .btn { border-radius: var(--r-sm, 11px); }
 
-  /* 分组标签 */
-  .ng-tabs {
+  /* —— 标签 —— */
+  .ngs-tabs {
     display: flex;
-    gap: 2px;
-    padding: 0 20px;
+    gap: 3px;
+    padding: 0 18px;
     border-bottom: 1px solid var(--line-1);
     flex: 0 0 auto;
+    position: relative;
   }
-  .ng-tab {
-    padding: 9px 13px;
-    font-size: 12px;
+  .ngs-tab {
+    position: relative;
+    padding: 10px 14px;
+    font-size: 12.5px;
     color: var(--text-3);
     background: none;
     border: 0;
-    border-bottom: 2px solid transparent;
     cursor: pointer;
-    transition: color .15s, border-color .15s;
     font-family: inherit;
+    transition: color .2s cubic-bezier(.32, .72, 0, 1);
+    border-radius: var(--r-sm, 11px) var(--r-sm, 11px) 0 0;
   }
-  .ng-tab:hover { color: var(--text-2); }
-  .ng-tab.on {
-    color: var(--brand-500);
-    border-bottom-color: var(--brand-500);
-  }
+  .ngs-tab:hover { color: var(--text-2); }
+  .ngs-tab.on { color: var(--brand-500); }
 
-  .ng-editor-body {
-    padding: 16px 20px 18px;
+  /* 下划线用伪元素做，带滑动感 */
+  .ngs-tab::after {
+    content: '';
+    position: absolute;
+    left: 14px;
+    right: 14px;
+    bottom: -1px;
+    height: 2px;
+    border-radius: var(--r-pill, 999px);
+    background: var(--brand-500);
+    transform: scaleX(0);
+    transform-origin: center;
+    transition: transform .26s cubic-bezier(.32, .72, 0, 1);
+  }
+  .ngs-tab.on::after { transform: scaleX(1); }
+
+  /* —— 内容区 —— */
+  .ngs-body {
+    padding: 17px 22px 19px;
     overflow-y: auto;
-    /* min-height:0 让它在 flex 容器里能被压缩并滚动 */
     flex: 1 1 auto;
     min-height: 0;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, .16) transparent;
   }
-  .ng-editor-body::-webkit-scrollbar { width: 9px; }
-  .ng-editor-body::-webkit-scrollbar-thumb {
-    background: var(--line-2);
-    border-radius: 6px;
+  .ngs-body::-webkit-scrollbar { width: 10px; }
+  .ngs-body::-webkit-scrollbar-track { background: transparent; }
+  .ngs-body::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, .14);
+    border-radius: var(--r-pill, 999px);
+    border: 3px solid transparent;
+    background-clip: padding-box;
+  }
+  .ngs-body::-webkit-scrollbar-thumb:hover {
+    background: rgba(255, 255, 255, .24);
+    background-clip: padding-box;
   }
 
-  /* 标签页内容 */
-  .ng-pane { display: none; flex-direction: column; gap: 13px; }
-  .ng-pane.on { display: flex; }
+  /* 标签页切换动画 */
+  .ngs-pane { display: none; flex-direction: column; gap: 13px; }
+  .ngs-pane.on {
+    display: flex;
+    animation: ngs-pane-in .26s cubic-bezier(.32, .72, 0, 1);
+  }
 
-  .ng-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-  .ng-field > label {
+  /* —— 字段 —— */
+  .ngs-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+  .ngs-field > label {
     font-size: 11.5px;
     color: var(--text-3);
     display: flex;
     align-items: center;
     gap: 6px;
+    letter-spacing: .1px;
   }
-  .ng-field .req { color: var(--rose-400); }
-  .ng-field input[type="text"],
-  .ng-field input[type="number"],
-  .ng-field textarea {
+  .ngs-field .req { color: var(--rose-400); }
+
+  .ngs-field input[type="text"],
+  .ngs-field input[type="number"],
+  .ngs-field textarea {
     width: 100%;
-    height: 34px;
-    padding: 0 11px;
-    border-radius: var(--radius-sm);
+    height: 35px;
+    padding: 0 12px;
+    border-radius: var(--r-sm, 11px);
     border: 1px solid var(--line-2);
     background: var(--surface-sunken);
     color: var(--text-1);
     font: inherit;
     font-size: 12.5px;
     outline: none;
-    transition: border-color .16s, box-shadow .16s;
     box-sizing: border-box;
+    transition:
+      border-color .2s cubic-bezier(.32, .72, 0, 1),
+      box-shadow .2s cubic-bezier(.32, .72, 0, 1),
+      background .2s cubic-bezier(.32, .72, 0, 1);
   }
-  .ng-field textarea {
+  .ngs-field input[readonly] {
+    color: var(--text-3);
+    cursor: default;
+    background: rgba(255, 255, 255, .02);
+  }
+  .ngs-field textarea {
     height: auto;
     min-height: 84px;
-    padding: 9px 11px;
+    padding: 10px 12px;
     font-family: var(--font-mono);
     font-size: 11px;
     line-height: 1.55;
     resize: vertical;
   }
-  .ng-field input:focus,
-  .ng-field textarea:focus {
-    border-color: rgba(129, 140, 248, .7);
-    box-shadow: 0 0 0 3px rgba(99, 102, 241, .16);
+  .ngs-field input:focus,
+  .ngs-field textarea:focus {
+    border-color: rgba(129, 140, 248, .68);
+    box-shadow: 0 0 0 3.5px rgba(99, 102, 241, .15);
+    background: rgba(255, 255, 255, .03);
   }
-  .ng-field .hint { font-size: 11px; color: var(--text-4); line-height: 1.6; }
+  .ngs-field .hint {
+    font-size: 11px;
+    color: var(--text-4);
+    line-height: 1.6;
+  }
 
-  .ng-row2 {
+  .ngs-row2 {
     display: grid;
     grid-template-columns: 1fr 1fr;
     gap: 13px;
   }
-  .ng-row3 {
+  .ngs-row3 {
     display: grid;
     grid-template-columns: 1fr 1fr 1fr;
     gap: 13px;
   }
 
-  /* 输入框 + 右侧小按钮 */
-  .ng-input-btn {
+  /* —— 输入框 + 右侧按钮 —— */
+  .ngs-input-btn {
     display: flex;
     align-items: center;
     gap: 7px;
     min-width: 0;
   }
-  .ng-input-btn > input {
-    flex: 1 1 auto;
-    min-width: 0;
-  }
-  .ng-input-btn > .btn {
+  .ngs-input-btn > input { flex: 1 1 auto; min-width: 0; }
+  .ngs-input-btn > .btn {
     flex: 0 0 auto;
-    height: 34px;
-    padding: 0 12px;
+    height: 35px;
+    padding: 0 13px;
+    border-radius: var(--r-sm, 11px);
   }
-  /* 目录选择按钮：只放一个省略号，方形更紧凑 */
-  .ng-input-btn > #f-root-pick {
-    width: 34px;
+  .ngs-input-btn > #f-root-pick {
+    width: 35px;
     padding: 0;
     font-size: 15px;
     line-height: 1;
   }
 
-  /* PHP 开启时给首页输入框加个提示徽标 */
-  .ng-index-badge {
+  /* —— PHP 徽标 —— */
+  .ngs-index-badge {
     flex: 0 0 auto;
     align-items: center;
-    height: 22px;
-    padding: 0 9px;
-    border-radius: var(--radius-pill);
+    height: 23px;
+    padding: 0 10px;
+    border-radius: var(--r-pill, 999px);
     background: rgba(168, 85, 247, .14);
     color: #c084fc;
     border: 1px solid rgba(168, 85, 247, .32);
     font-size: 10.5px;
     font-family: var(--font-mono);
+    animation: ngs-pop .28s cubic-bezier(.32, .72, 0, 1);
   }
 
-  /* 证书/私钥的文本框稍矮一些，两栏并排时不至于太高 */
-  .ng-pane[data-pane="ssl"] .ng-field textarea {
-    min-height: 96px;
-  }
+  .ngs-pane[data-pane="ssl"] .ngs-field textarea { min-height: 100px; }
 
-  /* 开关行 */
-  .ng-switch-row {
+  /* —— 开关行 —— */
+  .ngs-switch-row {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    padding: 9px 12px;
+    padding: 10px 14px;
     border: 1px solid var(--line-1);
-    border-radius: var(--radius-sm);
+    border-radius: var(--r-md, 17px);
     background: var(--surface-sunken);
+    transition:
+      border-color .22s cubic-bezier(.32, .72, 0, 1),
+      background .22s cubic-bezier(.32, .72, 0, 1);
   }
-  .ng-switch-row .txt {
+  .ngs-switch-row:hover {
+    border-color: var(--line-2);
+    background: var(--surface-2);
+  }
+  .ngs-switch-row .txt {
     font-size: 12px;
     color: var(--text-2);
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: 3px;
     min-width: 0;
   }
-  .ng-switch-row .txt .sub {
+  .ngs-switch-row .txt .sub {
     font-size: 10.5px;
     color: var(--text-4);
+    line-height: 1.5;
   }
 
-  /* 开关 */
-  .ng-switch {
+  /* —— 开关 —— */
+  .ngs-switch {
     display: flex;
     align-items: center;
     gap: 9px;
@@ -316,55 +455,236 @@
     user-select: none;
     flex: 0 0 auto;
   }
-  .ng-switch input { display: none; }
-  .ng-switch .track {
-    width: 34px;
-    height: 19px;
-    border-radius: 999px;
+  .ngs-switch input { display: none; }
+  .ngs-switch .track {
+    width: 37px;
+    height: 21px;
+    border-radius: var(--r-pill, 999px);
     background: var(--line-2);
     position: relative;
-    transition: background .18s;
+    transition: background .26s cubic-bezier(.32, .72, 0, 1);
     flex: 0 0 auto;
   }
-  .ng-switch .track::after {
+  .ngs-switch .track::after {
     content: '';
     position: absolute;
-    top: 2px;
-    left: 2px;
-    width: 15px;
-    height: 15px;
+    top: 2.5px;
+    left: 2.5px;
+    width: 16px;
+    height: 16px;
     border-radius: 50%;
     background: #fff;
-    transition: transform .18s;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, .35);
+    transition: transform .26s cubic-bezier(.32, .72, 0, 1);
   }
-  .ng-switch input:checked + .track { background: var(--brand-500); }
-  .ng-switch input:checked + .track::after { transform: translateX(15px); }
-  .ng-switch .txt { font-size: 12px; color: var(--text-2); }
+  .ngs-switch input:checked + .track { background: var(--brand-500); }
+  .ngs-switch input:checked + .track::after { transform: translateX(16px); }
 
-  .ng-editor-foot {
+  /* —— 底部按钮 —— */
+  .ngs-foot {
     display: flex;
     gap: 9px;
     justify-content: flex-end;
-    padding: 14px 20px;
+    padding: 15px 22px;
     border-top: 1px solid var(--line-1);
     flex: 0 0 auto;
+    background: linear-gradient(0deg, rgba(255, 255, 255, .02), transparent);
+  }
+  .ngs-foot .btn { border-radius: var(--r-sm, 11px); }
+
+  /* ===================================================================
+     反向代理规则行
+     =================================================================== */
+
+  .ngs-proxy-row {
+    display: flex;
+    align-items: flex-end;
+    gap: 9px;
+    animation: ngs-rise .3s cubic-bezier(.32, .72, 0, 1) backwards;
+  }
+  .ngs-proxy-row .ngs-field { flex: 1 1 0; }
+  .ngs-proxy-del {
+    flex: 0 0 auto;
+    width: 35px;
+    height: 35px;
+    padding: 0;
+    border-radius: var(--r-sm, 11px);
+    font-size: 15px;
+    line-height: 1;
+  }
+
+  .ngs-add-btn {
+    align-self: flex-start;
+    border-radius: var(--r-sm, 11px);
+    transition:
+      border-color .2s cubic-bezier(.32, .72, 0, 1),
+      background .2s cubic-bezier(.32, .72, 0, 1),
+      transform .2s cubic-bezier(.32, .72, 0, 1);
+  }
+  .ngs-add-btn:hover { transform: translateY(-1px); }
+  .ngs-add-btn:active { transform: translateY(0) scale(.98); }
+
+  /* ===================================================================
+     「打开网址」下拉
+     =================================================================== */
+
+  .ngs-open-wrap {
+    position: relative;
+    display: inline-flex;
+  }
+
+  .ngs-open-menu {
+    position: absolute;
+    top: calc(100% + 6px);
+    right: 0;
+    z-index: 9400;
+    min-width: 216px;
+    max-height: 260px;
+    overflow-y: auto;
+    padding: 5px;
+    border-radius: var(--r-md, 17px);
+    border: 1px solid var(--line-2);
+    background: linear-gradient(180deg, #1e2536, #171d29);
+    box-shadow: 0 16px 44px rgba(0, 0, 0, .6);
+    animation: ngs-menu-in .2s cubic-bezier(.32, .72, 0, 1);
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, .16) transparent;
+  }
+  .ngs-open-menu::-webkit-scrollbar { width: 9px; }
+  .ngs-open-menu::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, .14);
+    border-radius: var(--r-pill, 999px);
+    border: 3px solid transparent;
+    background-clip: padding-box;
+  }
+
+  .ngs-open-item {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 8px 11px;
+    border-radius: var(--r-sm, 11px);
+    font-size: 12px;
+    color: var(--text-2);
+    cursor: pointer;
+    font-family: var(--font-mono);
+    transition: background .15s, color .15s;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .ngs-open-item:hover {
+    background: rgba(255, 255, 255, .07);
+    color: var(--text-1);
+  }
+  .ngs-open-item .proto {
+    flex: 0 0 auto;
+    font-size: 9.5px;
+    padding: 1px 6px;
+    border-radius: var(--r-pill, 999px);
+    letter-spacing: .3px;
+  }
+  .ngs-open-item .proto.http {
+    background: rgba(148, 163, 184, .16);
+    color: var(--text-3);
+  }
+  .ngs-open-item .proto.https {
+    background: rgba(16, 185, 129, .16);
+    color: var(--emerald-500);
+  }
+  .ngs-open-item .addr {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* ===================================================================
+     动画
+     =================================================================== */
+
+  @keyframes ngs-mask-in {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+
+  @keyframes ngs-dialog-in {
+    from {
+      opacity: 0;
+      transform: translateY(14px) scale(.965);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+  }
+
+  @keyframes ngs-pane-in {
+    from {
+      opacity: 0;
+      transform: translateY(6px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  @keyframes ngs-rise {
+    from {
+      opacity: 0;
+      transform: translateY(7px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  @keyframes ngs-fade {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+
+  @keyframes ngs-pop {
+    from { opacity: 0; transform: scale(.8); }
+    to { opacity: 1; transform: scale(1); }
+  }
+
+  @keyframes ngs-menu-in {
+    from { opacity: 0; transform: translateY(-5px) scale(.97); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+  }
+
+  /* 尊重系统的「减少动态效果」设置 */
+  @media (prefers-reduced-motion: reduce) {
+    .ngs-item,
+    .ngs-mask,
+    .ngs-dialog,
+    .ngs-pane.on,
+    .ngs-empty,
+    .ngs-index-badge,
+    .ngs-open-menu,
+    .ngs-proxy-row {
+      animation: none !important;
+    }
+    .ngs-item:hover { transform: none; }
   }
 </style>
 
 <div class="card">
-  <div class="ng-sites">
+  <div class="ngs-bar">
     <button class="btn primary" id="ng-new">新建站点</button>
     <button class="btn ghost" id="ng-refresh">刷新</button>
     <button class="btn ghost" id="ng-init">初始化目录</button>
     <span class="spacer"></span>
     <span class="hint" id="ng-count"></span>
   </div>
-  <div class="ng-list" id="ng-list">
-    <div class="ng-empty">
+  <div class="ngs-list" id="ngs-list">
+    <div class="ngs-empty">
       <div class="ico">▤</div>
       <div class="t">加载中…</div>
     </div>
   </div>
+  <div class="ngs-foot-info" id="ngs-env"></div>
 </div>
 
 <script>
@@ -375,6 +695,7 @@
   let sites = [];
   let editing = null;      // 正在编辑的站点（null = 新建）
   let mask = null;
+  let env = {};            // 面板 / Nginx / 插件版本
 
   /* ---------------- 通信 ---------------- */
 
@@ -398,16 +719,28 @@
   async function refresh() {
     const { data } = await act('sites_list');
     sites = (data && data.sites) || [];
+    env = (data && data.env) || {};
     render();
   }
 
+  function renderEnv() {
+    const box = $('ngs-env');
+    if (!box) return;
+    const parts = [];
+    parts.push(`CeZero Panel v${esc(env.panel || '—')}`);
+    parts.push(`Nginx ${esc(env.nginx || '未安装')}`);
+    parts.push(`插件 v${esc(env.plugin || '—')}`);
+    box.innerHTML = parts.join('<span class="sep">·</span>');
+  }
+
   function render() {
-    const box = $('ng-list');
+    const box = $('ngs-list');
     $('ng-count').textContent = sites.length ? `共 ${sites.length} 个站点` : '';
+    renderEnv();
 
     if (!sites.length) {
       box.innerHTML = `
-        <div class="ng-empty">
+        <div class="ngs-empty">
           <div class="ico">▤</div>
           <div class="t">还没有站点</div>
           <div class="d">点「新建站点」添加第一个，<br>每个站点会生成独立的 vhost 配置文件。</div>
@@ -418,29 +751,44 @@
     box.innerHTML = '';
     sites.forEach((s) => {
       const el = document.createElement('div');
-      el.className = 'ng-item' + (s.enabled ? '' : ' off');
+      el.className = 'ngs-item' + (s.enabled ? '' : ' off');
 
       const domains = (s.domains || []).join(' · ');
+      const urls = s.urls || [];
       const tags = [
-        s.enabled ? '<span class="ng-tag on">启用</span>' : '<span class="ng-tag off">停用</span>',
-        s.ssl ? '<span class="ng-tag ssl">HTTPS</span>' : '',
-        s.php ? '<span class="ng-tag php">PHP</span>' : '',
-        s.proxy_enabled && s.proxy_pass ? '<span class="ng-tag proxy">反代</span>' : '',
+        s.enabled ? '<span class="ngs-tag on">启用</span>' : '<span class="ngs-tag off">停用</span>',
+        s.ssl ? '<span class="ngs-tag ssl">HTTPS</span>' : '',
+        s.php ? '<span class="ngs-tag php">PHP</span>' : '',
+        (s.proxies && s.proxies.length) ? '<span class="ngs-tag proxy">反代</span>' : '',
       ].join('');
 
+      const meta = [];
+      if (s.created) meta.push(`创建于 ${esc(s.created)}`);
+      if (s.root) meta.push(esc(s.root));
+
       el.innerHTML = `
-        <div class="ng-item-main">
-          <div class="ng-item-name">
+        <div class="ngs-item-main">
+          <div class="ngs-item-name">
             <span>${esc(s.display || s.id)}</span>
             ${tags}
           </div>
-          <div class="ng-item-sub">${esc(domains)} · 端口 ${s.port} · ${esc(s.root)}</div>
+          <div class="ngs-item-sub">${esc(domains)} · 端口 ${s.port}</div>
+          <div class="ngs-item-meta">${meta.join(' · ')}</div>
         </div>
-        <div class="ng-item-acts">
+        <div class="ngs-item-acts">
+          <button class="btn ghost sm" data-a="open">打开网址</button>
           <button class="btn ghost sm" data-a="edit">编辑</button>
           <button class="btn ghost sm" data-a="toggle">${s.enabled ? '停用' : '启用'}</button>
           <button class="btn danger sm" data-a="del">删除</button>
         </div>`;
+
+      // —— 打开网址 ——
+      //
+      // 只有一条地址就直接开；多条就弹下拉让用户选。
+      el.querySelector('[data-a="open"]').onclick = (ev) => {
+        ev.stopPropagation();
+        openSiteUrl(ev.currentTarget, urls);
+      };
 
       el.querySelector('[data-a="edit"]').onclick = () => openEditor(s);
       el.querySelector('[data-a="toggle"]').onclick = async (ev) => {
@@ -452,7 +800,6 @@
         const d = r.data || {};
         if (d.ok) {
           toast(s.enabled ? '已停用' : '已启用', 'ok');
-          if (d.valid === false) toast('配置校验未通过：' + (d.detail || ''), 'warn');
           await refresh();
         } else {
           toast(d.error || '操作失败', 'err');
@@ -481,6 +828,61 @@
     });
   }
 
+  /* ---------------- 打开网址 ---------------- */
+
+  let openMenu = null;
+
+  function closeOpenMenu() {
+    if (openMenu) { openMenu.remove(); openMenu = null; }
+    document.removeEventListener('mousedown', onDocDown, true);
+  }
+
+  function onDocDown(e) {
+    if (openMenu && !openMenu.contains(e.target)) closeOpenMenu();
+  }
+
+  /**
+   * 打开站点地址。
+   *
+   * 只有一条就直接跳转；有多条（多域名 / 多协议）就弹菜单让用户挑。
+   */
+  function openSiteUrl(btn, urls) {
+    closeOpenMenu();
+
+    if (!urls || !urls.length) {
+      toast('这个站点还没有可用地址', 'warn');
+      return;
+    }
+    if (urls.length === 1) {
+      window.open(urls[0].url, '_blank', 'noopener');
+      return;
+    }
+
+    const menu = document.createElement('div');
+    menu.className = 'ngs-open-menu';
+    urls.forEach((u) => {
+      const item = document.createElement('div');
+      item.className = 'ngs-open-item';
+      item.innerHTML = `
+        <span class="proto ${u.scheme}">${u.scheme.toUpperCase()}</span>
+        <span class="addr">${esc(u.label)}</span>`;
+      item.onclick = (e) => {
+        e.stopPropagation();
+        closeOpenMenu();
+        window.open(u.url, '_blank', 'noopener');
+      };
+      menu.appendChild(item);
+    });
+
+    // 挂在按钮所在的相对容器里，跟着按钮走
+    const wrap = btn.parentElement;
+    wrap.style.position = 'relative';
+    wrap.appendChild(menu);
+    openMenu = menu;
+    // 延迟绑定，避免这次点击立刻把菜单关掉
+    setTimeout(() => document.addEventListener('mousedown', onDocDown, true), 0);
+  }
+
   /* ---------------- 编辑器 ---------------- */
 
   function closeEditor() {
@@ -496,61 +898,72 @@
       root: '', php: false, php_port: 9000,
       index: ['index.html', 'index.htm'], rewrite: '', gzip: true,
       expires_days: 30, client_max_body_size: '50m', force_https: false,
-      proxy_enabled: false, proxy_path: '', proxy_pass: '',
-      proxy_headers: true, access_log: '', error_log: '',
+      proxies: [], proxy_headers: true, access_log: '', error_log: '',
       ssl_cert: '', ssl_key: '', remark: '',
     };
+    // 新建时默认给一条空的反代规则，省得用户先点「添加」
+    if (!site && (!s.proxies || !s.proxies.length)) {
+      s.proxies = [{ path: '/', pass: '' }];
+    }
+    // 开关初始状态看「有没有真正生效的规则」，而不是「有没有条目」。
+    //
+    // 新建站点总会带一条空规则占位，如果按条目数判断，
+    // 开关会默认打开，然后保存时被「必须填目标」拦下 —— 用户莫名其妙。
+    const proxyOnInit = (s.proxies || []).some((p) => p && String(p.pass || '').trim());
 
     closeEditor();
     mask = document.createElement('div');
-    mask.className = 'ng-editor-mask';
+    mask.className = 'ngs-mask';
     mask.innerHTML = `
-      <div class="ng-editor">
-        <div class="ng-editor-head">
-          <div class="ng-editor-title">${site ? '编辑站点' : '新建站点'}</div>
+      <div class="ngs-dialog">
+        <div class="ngs-head">
+          <div class="ngs-title">${site ? '编辑站点' : '新建站点'}</div>
           <span class="spacer"></span>
           <button class="btn ghost sm" id="ng-x">关闭</button>
         </div>
 
-        <div class="ng-tabs">
-          <button class="ng-tab on" data-tab="basic">基础</button>
-          <button class="ng-tab" data-tab="ssl">HTTPS</button>
-          <button class="ng-tab" data-tab="proxy">反向代理</button>
-          <button class="ng-tab" data-tab="adv">高级</button>
+        <div class="ngs-tabs">
+          <button class="ngs-tab on" data-tab="basic">基础</button>
+          <button class="ngs-tab" data-tab="ssl">HTTPS</button>
+          <button class="ngs-tab" data-tab="proxy">反向代理</button>
+          <button class="ngs-tab" data-tab="adv">高级</button>
         </div>
 
-        <div class="ng-editor-body">
+        <div class="ngs-body">
 
           <!-- 基础 -->
-          <div class="ng-pane on" data-pane="basic">
-            <div class="ng-row2">
-              <div class="ng-field">
+          <div class="ngs-pane on" data-pane="basic">
+            <div class="ngs-row2">
+              <div class="ngs-field">
                 <label>站点标识 <span class="req">*</span></label>
                 <input type="text" id="f-id" value="${esc(s.id)}"
-                       ${site ? 'readonly' : ''} placeholder="example.com">
-                <div class="hint">同时作为配置文件名，只能用字母数字点横线下划线</div>
+                       ${site ? 'readonly' : ''} placeholder="example.com"
+                       autocomplete="off" spellcheck="false">
+                <div class="hint">${site
+                  ? '站点标识创建后不可修改（它就是配置文件名）'
+                  : '同时作为配置文件名，只能用字母数字点横线下划线'}</div>
               </div>
-              <div class="ng-field">
+              <div class="ngs-field">
                 <label>备注名</label>
                 <input type="text" id="f-name" value="${esc(s.name)}" placeholder="可选，列表里显示">
               </div>
             </div>
 
-            <div class="ng-field">
+            <div class="ngs-field">
               <label>域名 <span class="req">*</span></label>
               <input type="text" id="f-domains" value="${esc((s.domains || []).join(' '))}"
                      placeholder="example.com www.example.com">
               <div class="hint">多个域名用空格分隔，第一个作为主域名</div>
             </div>
 
-            <div class="ng-row2">
-              <div class="ng-field">
+            <div class="ngs-row2">
+              <div class="ngs-field">
                 <label>监听端口 <span class="req">*</span></label>
                 <input type="number" id="f-port" value="${s.port}" min="1" max="65535">
               </div>
-              <div class="ng-field">
+              <div class="ngs-field">
                 <label>站点根目录</label>
-                <div class="ng-input-btn">
+                <div class="ngs-input-btn">
                   <input type="text" id="f-root" value="${esc(s.root)}"
                          placeholder="留空 = www/${esc(s.id || '站点标识')}">
                   <button class="btn ghost sm" id="f-root-pick" title="选择目录">…</button>
@@ -560,19 +973,19 @@
             </div>
 
             <!-- PHP -->
-            <div class="ng-switch-row">
+            <div class="ngs-switch-row">
               <span class="txt">
                 启用 PHP
                 <span class="sub">开启后首页文件会自动在最前面加上 index.php</span>
               </span>
-              <label class="ng-switch">
+              <label class="ngs-switch">
                 <input type="checkbox" id="f-php" ${s.php ? 'checked' : ''}>
                 <span class="track"></span>
               </label>
             </div>
 
             <div id="ng-php-box" style="display:${s.php ? 'flex' : 'none'};flex-direction:column;gap:13px">
-              <div class="ng-field">
+              <div class="ngs-field">
                 <label>PHP-FPM 端口</label>
                 <input type="number" id="f-php-port" value="${s.php_port}" min="1" max="65535"
                        placeholder="9000">
@@ -580,38 +993,38 @@
               </div>
             </div>
 
-            <div class="ng-field">
+            <div class="ngs-field">
               <label>首页文件</label>
-              <div class="ng-input-btn">
+              <div class="ngs-input-btn">
                 <input type="text" id="f-index" value="${esc((s.index || []).join(' '))}"
                        placeholder="index.html index.htm">
-                <span class="ng-index-badge" id="f-index-badge"
+                <span class="ngs-index-badge" id="f-index-badge"
                       style="display:${s.php ? 'inline-flex' : 'none'}">index.php</span>
               </div>
               <div class="hint">多个用空格分隔，按顺序查找</div>
             </div>
 
-            <div class="ng-field">
+            <div class="ngs-field">
               <label>备注</label>
               <input type="text" id="f-remark" value="${esc(s.remark)}" placeholder="可选">
             </div>
           </div>
 
           <!-- HTTPS -->
-          <div class="ng-pane" data-pane="ssl">
-            <div class="ng-switch-row">
+          <div class="ngs-pane" data-pane="ssl">
+            <div class="ngs-switch-row">
               <span class="txt">
                 启用 HTTPS
                 <span class="sub">需要证书和私钥，默认监听 443</span>
               </span>
-              <label class="ng-switch">
+              <label class="ngs-switch">
                 <input type="checkbox" id="f-ssl" ${s.ssl ? 'checked' : ''}>
                 <span class="track"></span>
               </label>
             </div>
 
             <div id="ng-ssl-box" style="display:${s.ssl ? 'flex' : 'none'};flex-direction:column;gap:13px">
-              <div class="ng-field">
+              <div class="ngs-field">
                 <label>HTTPS 端口</label>
                 <input type="number" id="f-ssl-port" value="${s.ssl_port}" min="1" max="65535"
                        placeholder="443">
@@ -619,10 +1032,10 @@
               </div>
 
               <!-- 证书 / 私钥左右并排，各占一半 -->
-              <div class="ng-row2">
-                <div class="ng-field">
+              <div class="ngs-row2">
+                <div class="ngs-field">
                   <label>证书（PEM）</label>
-                  <div class="ng-input-btn">
+                  <div class="ngs-input-btn">
                     <input type="text" id="f-cert-name" value="" readonly
                            placeholder="未选择">
                     <button class="btn ghost sm" id="f-cert-pick" title="选择证书文件">选择</button>
@@ -631,9 +1044,9 @@
                   <div class="hint" id="f-cert-hint">自动保存到 cert/${esc(s.id || '站点标识')}.pem</div>
                 </div>
 
-                <div class="ng-field">
+                <div class="ngs-field">
                   <label>私钥（KEY）</label>
-                  <div class="ng-input-btn">
+                  <div class="ngs-input-btn">
                     <input type="text" id="f-key-name" value="" readonly
                            placeholder="未选择">
                     <button class="btn ghost sm" id="f-key-pick" title="选择私钥文件">选择</button>
@@ -643,12 +1056,12 @@
                 </div>
               </div>
 
-              <div class="ng-switch-row">
+              <div class="ngs-switch-row">
                 <span class="txt">
                   强制 HTTPS
                   <span class="sub">HTTP 请求 301 跳转到 HTTPS</span>
                 </span>
-                <label class="ng-switch">
+                <label class="ngs-switch">
                   <input type="checkbox" id="f-force" ${s.force_https ? 'checked' : ''}>
                   <span class="track"></span>
                 </label>
@@ -657,40 +1070,29 @@
           </div>
 
           <!-- 反向代理 -->
-          <div class="ng-pane" data-pane="proxy">
-            <div class="ng-switch-row">
+          <div class="ngs-pane" data-pane="proxy">
+            <div class="ngs-switch-row">
               <span class="txt">
                 启用反向代理
-                <span class="sub">关闭时下面的字段不用填</span>
+                <span class="sub">可以配多条，按路径前缀转发到不同后端</span>
               </span>
-              <label class="ng-switch">
-                <input type="checkbox" id="f-proxy-on" ${s.proxy_enabled ? 'checked' : ''}>
+              <label class="ngs-switch">
+                <input type="checkbox" id="f-proxy-on" ${proxyOnInit ? 'checked' : ''}>
                 <span class="track"></span>
               </label>
             </div>
 
-            <div id="ng-proxy-box" style="display:${s.proxy_enabled ? 'flex' : 'none'};flex-direction:column;gap:13px">
-              <div class="ng-row2">
-                <div class="ng-field">
-                  <label>代理路径 <span class="req">*</span></label>
-                  <input type="text" id="f-proxy-path" value="${esc(s.proxy_path)}"
-                         placeholder="/">
-                  <div class="hint">默认 /（整站），也可填 /api 只代理该前缀</div>
-                </div>
-                <div class="ng-field">
-                  <label>代理目标 <span class="req">*</span></label>
-                  <input type="text" id="f-proxy" value="${esc(s.proxy_pass)}"
-                         placeholder="http://127.0.0.1:3000">
-                  <div class="hint">必填，如 http://127.0.0.1:3000</div>
-                </div>
-              </div>
+            <div id="ng-proxy-box" style="display:${proxyOnInit ? 'flex' : 'none'};flex-direction:column;gap:12px">
+              <div id="ngs-proxy-list" style="display:flex;flex-direction:column;gap:10px"></div>
 
-              <div class="ng-switch-row">
+              <button class="btn ghost sm ngs-add-btn" id="ngs-proxy-add">+ 添加代理地址</button>
+
+              <div class="ngs-switch-row">
                 <span class="txt">
                   转发真实 IP 头
                   <span class="sub">X-Real-IP / X-Forwarded-For / X-Forwarded-Proto</span>
                 </span>
-                <label class="ng-switch">
+                <label class="ngs-switch">
                   <input type="checkbox" id="f-proxy-h" ${s.proxy_headers ? 'checked' : ''}>
                   <span class="track"></span>
                 </label>
@@ -699,9 +1101,9 @@
           </div>
 
           <!-- 高级 -->
-          <div class="ng-pane" data-pane="adv">
-            <div class="ng-row2">
-              <div class="ng-field">
+          <div class="ngs-pane" data-pane="adv">
+            <div class="ngs-row2">
+              <div class="ngs-field">
                 <label>伪静态规则</label>
                 <select class="sel" id="f-rewrite">
                   <option value="">不启用</option>
@@ -711,31 +1113,31 @@
                   <option value="vue">Vue / React SPA</option>
                 </select>
               </div>
-              <div class="ng-field">
+              <div class="ngs-field">
                 <label>上传体积上限</label>
                 <input type="text" id="f-cmbs" value="${esc(s.client_max_body_size)}" placeholder="50m">
               </div>
             </div>
 
-            <div class="ng-row2">
-              <div class="ng-field">
+            <div class="ngs-row2">
+              <div class="ngs-field">
                 <label>静态资源缓存（天）</label>
                 <input type="number" id="f-expires" value="${s.expires_days}" min="0" max="3650">
                 <div class="hint">0 = 不设置缓存头</div>
               </div>
-              <div class="ng-field">
+              <div class="ngs-field">
                 <label>访问日志路径</label>
                 <input type="text" id="f-access" value="${esc(s.access_log)}"
                        placeholder="留空 = logs/&lt;站点&gt;.access.log">
               </div>
             </div>
 
-            <div class="ng-switch-row">
+            <div class="ngs-switch-row">
               <span class="txt">
                 gzip 压缩
                 <span class="sub">文本、JSON、JS、CSS 等</span>
               </span>
-              <label class="ng-switch">
+              <label class="ngs-switch">
                 <input type="checkbox" id="f-gzip" ${s.gzip ? 'checked' : ''}>
                 <span class="track"></span>
               </label>
@@ -744,7 +1146,7 @@
 
         </div>
 
-        <div class="ng-editor-foot">
+        <div class="ngs-foot">
           <button class="btn ghost" id="ng-cancel">取消</button>
           <button class="btn primary" id="ng-save">保存</button>
         </div>
@@ -760,15 +1162,15 @@
     root.appendChild(mask);
 
     // —— 标签切换 ——
-    const tabs = [...mask.querySelectorAll('.ng-tab')];
-    const panes = [...mask.querySelectorAll('.ng-pane')];
+    const tabs = [...mask.querySelectorAll('.ngs-tab')];
+    const panes = [...mask.querySelectorAll('.ngs-pane')];
     tabs.forEach((tab) => {
       tab.onclick = () => {
         const name = tab.dataset.tab;
         tabs.forEach((t) => t.classList.toggle('on', t === tab));
         panes.forEach((p) => p.classList.toggle('on', p.dataset.pane === name));
         // 切页后把滚动位置复位，否则会停在上一个页的中间
-        mask.querySelector('.ng-editor-body').scrollTop = 0;
+        mask.querySelector('.ngs-body').scrollTop = 0;
       };
     });
 
@@ -789,12 +1191,61 @@
       mask.querySelector('#ng-php-box').style.display = on ? 'flex' : 'none';
       const badge = mask.querySelector('#f-index-badge');
       if (badge) badge.style.display = on ? 'inline-flex' : 'none';
+      syncIndexPreview();
     };
 
     // 反向代理：关闭时整块隐藏，也不校验
     mask.querySelector('#f-proxy-on').onchange = (e) => {
       mask.querySelector('#ng-proxy-box').style.display = e.target.checked ? 'flex' : 'none';
     };
+
+    // —— 反向代理规则列表 ——
+
+    function addProxyRow(rule) {
+      const list = mask.querySelector('#ngs-proxy-list');
+      const row = document.createElement('div');
+      row.className = 'ngs-proxy-row';
+      row.innerHTML = `
+        <div class="ngs-field">
+          <label>代理路径</label>
+          <input type="text" data-k="path" placeholder="/"
+                 value="${esc(rule.path || '')}" spellcheck="false">
+        </div>
+        <div class="ngs-field">
+          <label>代理目标</label>
+          <input type="text" data-k="pass" placeholder="http://127.0.0.1:3000"
+                 value="${esc(rule.pass || '')}" spellcheck="false">
+        </div>
+        <button class="btn danger sm ngs-proxy-del" title="删除这条">−</button>`;
+
+      row.querySelector('.ngs-proxy-del').onclick = () => {
+        // 至少留一条，否则用户会卡在「开关开着但没规则」
+        if (list.children.length <= 1) {
+          row.querySelector('[data-k="path"]').value = '/';
+          row.querySelector('[data-k="pass"]').value = '';
+          toast('至少保留一条规则，已清空内容', 'warn');
+          return;
+        }
+        row.remove();
+      };
+      list.appendChild(row);
+    }
+
+    const proxyList = mask.querySelector('#ngs-proxy-list');
+    const initialRules = (s.proxies && s.proxies.length)
+      ? s.proxies
+      : [{ path: '/', pass: '' }];
+    initialRules.forEach(addProxyRow);
+
+    mask.querySelector('#ngs-proxy-add').onclick = () => addProxyRow({ path: '/', pass: '' });
+
+    // —— 首页预览 ——
+
+    function syncIndexPreview() {
+      const on = mask.querySelector('#f-php').checked;
+      const badge = mask.querySelector('#f-index-badge');
+      if (badge) badge.style.display = on ? 'inline-flex' : 'none';
+    }
 
     // —— 选择目录 ——
 
@@ -889,16 +1340,28 @@
 
     // 根目录允许留空（后端会用默认 www/<站点>），这里不再拦
 
-    // 反代开关打开时，路径和目标都必须填
+    // 反代开关打开时，每条规则都必须填目标
     const proxyOn = gc('f-proxy-on');
-    const proxyPath = g('f-proxy-path');
-    const proxyPass = g('f-proxy');
-    if (proxyOn && !proxyPass) {
-      toast('已开启反向代理，请填写代理目标地址', 'warn');
-      // 直接把用户带到出错的字段上
-      [...mask.querySelectorAll('.ng-tab')].find((t) => t.dataset.tab === 'proxy')?.click();
-      mask.querySelector('#f-proxy').focus();
-      return;
+    const proxyRules = [];
+    if (proxyOn) {
+      const rows = [...mask.querySelectorAll('#ngs-proxy-list .ngs-proxy-row')];
+      for (let i = 0; i < rows.length; i++) {
+        const path = rows[i].querySelector('[data-k="path"]').value.trim();
+        const pass = rows[i].querySelector('[data-k="pass"]').value.trim();
+        if (!path && !pass) continue;   // 整行空着就跳过
+        if (!pass) {
+          toast(`第 ${i + 1} 条代理规则缺少目标地址`, 'warn');
+          [...mask.querySelectorAll('.ngs-tab')].find((t) => t.dataset.tab === 'proxy')?.click();
+          rows[i].querySelector('[data-k="pass"]').focus();
+          return;
+        }
+        proxyRules.push({ path: path || '/', pass });
+      }
+      if (!proxyRules.length) {
+        toast('已开启反向代理，请至少填一条规则', 'warn');
+        [...mask.querySelectorAll('.ngs-tab')].find((t) => t.dataset.tab === 'proxy')?.click();
+        return;
+      }
     }
 
     const certPem = g('f-cert-pem');
@@ -911,6 +1374,12 @@
       return;
     }
 
+    // PHP 开启时，index.php 由后端自动插到最前面；
+    // 这里也把它从用户输入里剔除，避免重复。
+    const phpOn = gc('f-php');
+    let indexList = g('f-index').split(/\s+/).filter(Boolean);
+    if (phpOn) indexList = indexList.filter((x) => x.toLowerCase() !== 'index.php');
+
     const payload = {
       id,
       name: g('f-name'),
@@ -920,18 +1389,15 @@
       ssl: sslOn,
       ssl_port: Number(g('f-ssl-port')) || 443,
       root: g('f-root'),
-      php: gc('f-php'),
+      php: phpOn,
       php_port: Number(g('f-php-port')) || 9000,
-      index: g('f-index').split(/\s+/).filter(Boolean),
+      index: indexList,
       rewrite: g('f-rewrite'),
       gzip: gc('f-gzip'),
       expires_days: Number(g('f-expires')) || 0,
       client_max_body_size: g('f-cmbs'),
       force_https: gc('f-force'),
-      proxy_enabled: proxyOn,
-      proxy_path: proxyPath,
-      // 开关关掉时把目标也清掉，避免配置里残留
-      proxy_pass: proxyOn ? proxyPass : '',
+      proxies: proxyRules,
       proxy_headers: gc('f-proxy-h'),
       access_log: g('f-access'),
       // 错误日志没有暴露输入框，交给后端用默认路径
@@ -963,14 +1429,12 @@
     btn.textContent = '保存';
 
     if (!d.ok) {
+      // 后端在校验失败时会回退文件，这里把原因原样展示
       toast(d.error || '保存失败', 'err');
       return;
     }
-    if (d.valid === false) {
-      toast('已保存，但配置校验未通过：' + (d.detail || ''), 'warn');
-    } else {
-      toast('已保存', 'ok');
-    }
+
+    toast(d.reloaded ? '已保存并重载配置' : '已保存（Nginx 未运行，下次启动生效）', 'ok');
     closeEditor();
     await refresh();
   }
