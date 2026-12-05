@@ -1,0 +1,167 @@
+<!--
+  Nginx · 配置文件
+
+  内联注入页面：不写 <html>/<head>/<body>。
+-->
+<style>
+  .ng-conf-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 11px;
+    flex-wrap: wrap;
+  }
+  .ng-conf-path {
+    font: 11.5px var(--font-mono);
+    color: var(--text-3);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 55%;
+  }
+  .ng-conf-bar .spacer { flex: 1; }
+
+  .ng-editor {
+    width: 100%;
+    resize: vertical;
+    background: var(--surface-sunken);
+    border: 1px solid var(--line-1);
+    border-radius: var(--radius-sm);
+    color: rgba(242, 243, 248, .86);
+    outline: none;
+    padding: 13px 15px;
+    font: 12px/1.65 var(--font-mono);
+    tab-size: 4;
+    min-height: 320px;
+    max-height: calc(100vh - 360px);
+  }
+  .ng-editor:focus { border-color: var(--line-3); }
+  .ng-editor::-webkit-scrollbar { width: 10px; height: 10px; }
+  .ng-editor::-webkit-scrollbar-thumb {
+    background: var(--line-2);
+    border-radius: 6px;
+  }
+  .ng-editor::-webkit-scrollbar-thumb:hover { background: var(--line-3); }
+
+  .ng-hint {
+    font-size: 11px;
+    color: var(--text-4);
+    margin-top: 9px;
+    line-height: 1.8;
+  }
+</style>
+
+<div class="card">
+  <div class="ng-conf-bar">
+    <span class="ng-conf-path" id="ng-path">conf/nginx.conf</span>
+    <span class="spacer"></span>
+    <button class="btn sm ghost" id="ng-reload-file">重新载入</button>
+    <button class="btn sm" id="ng-test">校验语法</button>
+    <button class="btn sm primary" id="ng-save">保存</button>
+  </div>
+
+  <textarea class="ng-editor" id="ng-editor" spellcheck="false" placeholder="加载中…"></textarea>
+  <div class="ng-hint">
+    保存前会自动备份为 <code>nginx.conf.bak</code>，保存后自动校验语法。
+    快捷键 <code>Ctrl + S</code> 保存，<code>Tab</code> 缩进。
+  </div>
+</div>
+
+<script>
+(async () => {
+  'use strict';
+
+  const $ = (id) => root.querySelector('#' + id);
+  let loaded = false;
+
+  function b64decodeUtf8(b64) {
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new TextDecoder('utf-8').decode(bytes);
+  }
+
+  async function load(force = false) {
+    if (loaded && !force) return;
+    const ed = $('ng-editor');
+    ed.value = '加载中…';
+    const r = await action('read_config');
+    let data = null;
+    try { data = JSON.parse((r && r.message) || ''); } catch (e) { data = null; }
+
+    if (!data || !data.ok) {
+      ed.value = (data && data.error) || '（读取失败）';
+      return;
+    }
+    try {
+      ed.value = b64decodeUtf8(data.content || '');
+    } catch (e) {
+      ed.value = '（配置内容解码失败）';
+      return;
+    }
+    if (data.path) $('ng-path').textContent = data.path;
+    loaded = true;
+  }
+
+  async function save() {
+    const text = $('ng-editor').value;
+    // 宿主 action 无请求体：先把内容写进设置键 __conf，再触发保存
+    const w = await host.api('/settings', {
+      method: 'POST',
+      body: JSON.stringify({ values: { __conf: text } }),
+    });
+    if (w && w.success === false) {
+      toast(w.message || '暂存配置失败', 'err');
+      return;
+    }
+    const r = await action('save_config');
+    let data = null;
+    try { data = JSON.parse((r && r.message) || ''); } catch (e) { data = null; }
+
+    if (!data) {
+      toast((r && r.message) || '保存失败', 'err');
+      return;
+    }
+    if (data.ok) {
+      if (data.valid) toast('配置已保存，语法校验通过', 'ok');
+      else toast('配置已保存，但语法有问题：' + (data.detail || ''), 'warn');
+    } else {
+      toast(data.error || '保存失败', 'err');
+    }
+  }
+
+  async function test() {
+    const r = await action('test_config');
+    let data = null;
+    try { data = JSON.parse((r && r.message) || ''); } catch (e) { data = null; }
+
+    if (!data) {
+      toast((r && r.message) || '校验失败', 'err');
+      return;
+    }
+    if (data.ok) toast('配置语法通过', 'ok');
+    else toast('配置语法有问题：' + (data.detail || data.error || ''), 'err');
+  }
+
+  $('ng-reload-file').onclick = () => load(true);
+  $('ng-save').onclick = save;
+  $('ng-test').onclick = test;
+
+  $('ng-editor').addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === 's') {
+      e.preventDefault();
+      save();
+    }
+    if (e.key === 'Tab') {
+      e.preventDefault();
+      const t = e.target;
+      const s = t.selectionStart;
+      const en = t.selectionEnd;
+      t.value = t.value.slice(0, s) + '    ' + t.value.slice(en);
+      t.selectionStart = t.selectionEnd = s + 4;
+    }
+  });
+
+  await load();
+})();
+</script>

@@ -1,0 +1,44 @@
+# Rust 构建产物
+/target
+**/*.rs.bk
+*.pdb
+
+# 打包产物
+/dist
+/release
+
+# 本地工具链（cargo/rustup 的缓存，不提交）
+/.tools
+
+# 开发用的面板运行目录
+#
+# 这里面是 exe + 日志 + 配置 + 已安装的插件，属于运行时数据。
+# 干净的 exe 由 tools/package-devkit.ps1 打包时从构建产物拷贝，
+# 不需要进仓库。
+/cezero-panel/
+
+# 二进制构建产物
+*.dll
+*.so
+*.dylib
+*.exe
+*.zip
+!tools/**/*.zip
+
+# 运行时杂项
+*.log
+.hidetest/
+
+# 编辑器
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+
+# 开发辅助脚本（本地验证用，不入库）
+/.v*.js
+/.final.js
+/.cancel.js
+/.reg.js
+/.vdemo.js

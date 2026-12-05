@@ -1,0 +1,185 @@
+<!--
+  开发示例 · 动作演示
+
+  演示各类动作调用：
+    - 同步动作（立即返回结果）
+    - 异步文件选择（发起 → 回调）
+    - 异步弹窗（发起 → 回调）
+    - 下拉菜单（自动美化）
+-->
+<style>
+  .dm-row {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    flex-wrap: wrap;
+    margin-bottom: 11px;
+  }
+  .dm-row .spacer { flex: 1; }
+
+  .dm-label {
+    font-size: 12px;
+    color: var(--text-3);
+    min-width: 92px;
+  }
+
+  .dm-out {
+    margin: 0;
+    padding: 12px 14px;
+    font: 11.5px/1.7 var(--font-mono);
+    white-space: pre-wrap;
+    word-break: break-all;
+    background: var(--surface-sunken);
+    border: 1px solid var(--line-1);
+    border-radius: var(--radius-sm);
+    color: rgba(242, 243, 248, .82);
+    max-height: 260px;
+    overflow-y: auto;
+    min-height: 88px;
+  }
+  .dm-out::-webkit-scrollbar { width: 9px; }
+  .dm-out::-webkit-scrollbar-thumb {
+    background: var(--line-2);
+    border-radius: 6px;
+  }
+
+  .dm-sep {
+    height: 1px;
+    background: var(--line-1);
+    margin: 16px 0;
+  }
+
+  .dm-tip {
+    font-size: 11.5px;
+    color: var(--text-4);
+    line-height: 1.85;
+    margin-top: 9px;
+  }
+  .dm-tip code {
+    background: var(--surface-2);
+    padding: 1px 5px;
+    border-radius: 5px;
+    font-family: var(--font-mono);
+  }
+</style>
+
+<div class="card">
+  <div class="card-title" style="margin-bottom:14px">同步动作</div>
+  <div class="dm-row">
+    <span class="dm-label">基础</span>
+    <button class="btn" id="dm-hello">打个招呼</button>
+    <button class="btn" id="dm-stats">查看统计</button>
+    <button class="btn" id="dm-env">环境信息</button>
+    <button class="btn" id="dm-paths">查看路径</button>
+  </div>
+  <div class="dm-row">
+    <span class="dm-label">设置</span>
+    <button class="btn" id="dm-greeting">切换问候语</button>
+  </div>
+
+  <div class="dm-sep"></div>
+
+  <div class="card-title" style="margin-bottom:14px">异步弹窗</div>
+  <div class="dm-row">
+    <span class="dm-label">show_dialog</span>
+    <button class="btn" id="dm-confirm">确认（2 按钮）</button>
+    <button class="btn" id="dm-notice">提示（1 按钮）</button>
+    <button class="btn" id="dm-choice">三选一</button>
+  </div>
+  <div class="dm-tip">
+    插件发起后立即返回，用户点完按钮宿主通过
+    <code>on_dialog_result</code> 回传**按钮序号**。
+    弹窗点外部不会关闭。
+  </div>
+
+  <div class="dm-sep"></div>
+
+  <div class="card-title" style="margin-bottom:14px">异步文件选择</div>
+  <div class="dm-row">
+    <span class="dm-label">pick / save</span>
+    <button class="btn" id="dm-pick-file">选择文件</button>
+    <button class="btn" id="dm-pick-dir">选择目录</button>
+    <button class="btn" id="dm-save-file">保存文件</button>
+    <button class="btn ghost" id="dm-pick-status">查看进行中</button>
+  </div>
+
+  <div class="dm-sep"></div>
+
+  <div class="card-title" style="margin-bottom:14px">结果</div>
+  <div class="dm-row">
+    <span class="dm-label">最近一次</span>
+    <select class="sel" id="dm-view">
+      <option value="result">动作返回</option>
+      <option value="pick">最近异步回调</option>
+    </select>
+    <span class="spacer"></span>
+    <button class="btn ghost sm" id="dm-clear">清空</button>
+  </div>
+  <pre class="dm-out" id="dm-out">（点上面的按钮试试）</pre>
+</div>
+
+<script>
+(() => {
+  'use strict';
+
+  const $ = (id) => root.querySelector('#' + id);
+  const lines = [];
+
+  function push(text) {
+    const t = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+    lines.push(`[${t}] ${text}`);
+    if (lines.length > 60) lines.shift();
+    render();
+  }
+
+  function render() {
+    const out = $('dm-out');
+    out.textContent = lines.length ? lines.join('\n') : '（暂无输出）';
+    out.scrollTop = out.scrollHeight;
+  }
+
+  /** 调动作，把结果写进输出区 */
+  async function run(name, label) {
+    const r = await action(name);
+    const code = r && typeof r.code === 'number' ? r.code : 0;
+    const msg = (r && r.message) || '';
+    const tag = code === 0 ? 'OK' : (code === -9 ? 'CANCEL' : 'ERR(' + code + ')');
+    push(`${label || name} → ${tag}  ${msg}`.trim());
+    if (code === 0 && msg) toast(msg, 'ok');
+    else if (code !== 0 && msg) toast(msg, code === -9 ? 'warn' : 'err');
+    return r;
+  }
+
+  $('dm-hello').onclick = () => run('hello', '打个招呼');
+  $('dm-stats').onclick = () => run('stats', '查看统计');
+  $('dm-env').onclick = () => run('env', '环境信息');
+  $('dm-paths').onclick = () => run('paths', '查看路径');
+  $('dm-greeting').onclick = () => run('set_greeting', '切换问候语');
+
+  $('dm-confirm').onclick = () => run('dialog_confirm', '确认弹窗');
+  $('dm-notice').onclick = () => run('dialog_notice', '提示弹窗');
+  $('dm-choice').onclick = () => run('dialog_choice', '三选一');
+
+  $('dm-pick-file').onclick = () => run('pick_file', '选择文件');
+  $('dm-pick-dir').onclick = () => run('pick_dir', '选择目录');
+  $('dm-save-file').onclick = () => run('save_file', '保存文件');
+  $('dm-pick-status').onclick = () => run('pick_status', '进行中请求');
+
+  $('dm-clear').onclick = () => {
+    lines.length = 0;
+    render();
+  };
+
+  // 切到「最近回调」时拉一次 pick_result
+  //
+  // 注意：last_result 记录的是**所有异步回调**的最近一次结果，
+  // 弹窗和文件选择都会写进去 —— 所以这里叫「最近回调」而不是「选择结果」。
+  $('dm-view').onchange = async () => {
+    if ($('dm-view').value === 'pick') {
+      await run('pick_result', '最近回调');
+    }
+  };
+
+  render();
+})();
+</script>

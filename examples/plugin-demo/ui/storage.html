@@ -1,0 +1,202 @@
+<!--
+  开发示例 · 存储与设置
+
+  演示：
+    - 插件专属存储沙箱（config/plugins/demo/）
+    - 读写 JSON 配置
+    - 通过 HostApi 读写设置项
+-->
+<style>
+  .dm-row {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    flex-wrap: wrap;
+    margin-bottom: 11px;
+  }
+  .dm-row .spacer { flex: 1; }
+
+  .dm-label {
+    font-size: 12px;
+    color: var(--text-3);
+    min-width: 84px;
+  }
+
+  .dm-kv {
+    display: grid;
+    grid-template-columns: 108px 1fr;
+    gap: 10px 16px;
+    align-items: baseline;
+  }
+  .dm-kv .k { font-size: 12px; color: var(--text-3); }
+  .dm-kv .v {
+    font: 12px var(--font-mono);
+    color: rgba(242, 243, 248, .86);
+    word-break: break-all;
+  }
+  .dm-kv .v.dim { color: var(--text-3); }
+
+  .dm-out {
+    margin: 0;
+    padding: 12px 14px;
+    font: 11.5px/1.7 var(--font-mono);
+    white-space: pre-wrap;
+    word-break: break-all;
+    background: var(--surface-sunken);
+    border: 1px solid var(--line-1);
+    border-radius: var(--radius-sm);
+    color: rgba(242, 243, 248, .82);
+    max-height: 240px;
+    overflow-y: auto;
+    min-height: 80px;
+  }
+  .dm-out::-webkit-scrollbar { width: 9px; }
+  .dm-out::-webkit-scrollbar-thumb {
+    background: var(--line-2);
+    border-radius: 6px;
+  }
+
+  .dm-sep {
+    height: 1px;
+    background: var(--line-1);
+    margin: 16px 0;
+  }
+
+  .dm-tip {
+    font-size: 11.5px;
+    color: var(--text-4);
+    line-height: 1.85;
+    margin-top: 9px;
+  }
+  .dm-tip code {
+    background: var(--surface-2);
+    padding: 1px 5px;
+    border-radius: 5px;
+    font-family: var(--font-mono);
+  }
+
+  .dm-badge {
+    display: inline-block;
+    padding: 1px 8px;
+    border-radius: var(--radius-pill);
+    font-size: 11px;
+    background: rgba(53, 190, 247, .14);
+    color: var(--brand-500);
+    border: 1px solid rgba(53, 190, 247, .3);
+  }
+</style>
+
+<div class="card">
+  <div class="card-title" style="margin-bottom:14px">存储沙箱</div>
+  <div class="dm-kv" id="dm-storage-kv">
+    <div class="k">状态</div><div class="v dim">加载中…</div>
+  </div>
+  <div class="dm-tip">
+    插件只能读写 <code>config/plugins/demo/</code> 之内的文件，
+    无法通过 <code>..</code> 或绝对路径逃出去。
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-title" style="margin-bottom:14px">配置文件</div>
+  <div class="dm-row">
+    <span class="dm-label">config.json</span>
+    <button class="btn primary" id="dm-save">保存</button>
+    <button class="btn" id="dm-load">读取</button>
+    <button class="btn ghost" id="dm-delete">删除</button>
+    <span class="spacer"></span>
+    <button class="btn ghost sm" id="dm-info">存储信息</button>
+  </div>
+  <pre class="dm-out" id="dm-out">（点「读取」或「保存」）</pre>
+</div>
+
+<div class="card">
+  <div class="card-title" style="margin-bottom:14px">设置项</div>
+  <div class="dm-row">
+    <span class="dm-label">当前值</span>
+    <span class="dm-badge" id="dm-set-name">名字：—</span>
+    <span class="dm-badge" id="dm-set-greeting">问候语：—</span>
+    <span class="spacer"></span>
+    <button class="btn ghost sm" id="dm-reload-set">重新读取</button>
+  </div>
+  <div class="dm-tip">
+    设置项在 <code>plugin.toml</code> 的 <code>[[settings]]</code> 里声明，
+    面板自动渲染表单。插件用 <code>HostApi::get_setting</code> 读，
+    用 <code>set_setting</code> 写。
+  </div>
+</div>
+
+<script>
+(() => {
+  'use strict';
+
+  const $ = (id) => root.querySelector('#' + id);
+  const lines = [];
+
+  function push(text) {
+    const t = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+    lines.push(`[${t}] ${text}`);
+    if (lines.length > 50) lines.shift();
+    const out = $('dm-out');
+    out.textContent = lines.join('\n');
+    out.scrollTop = out.scrollHeight;
+  }
+
+  async function run(name, label) {
+    const r = await action(name);
+    const code = r && typeof r.code === 'number' ? r.code : 0;
+    const msg = (r && r.message) || '';
+    const tag = code === 0 ? 'OK' : (code === -9 ? 'CANCEL' : 'ERR(' + code + ')');
+    push(`${label || name} → ${tag}  ${msg}`.trim());
+    if (code === 0 && msg) toast(msg, 'ok');
+    else if (code !== 0 && msg) toast(msg, code === -9 ? 'warn' : 'err');
+    return msg;
+  }
+
+  async function refreshStorage() {
+    // storage_dir 现在直接把路径放在 message 里返回
+    const r = await action('storage_dir');
+    const code = r && typeof r.code === 'number' ? r.code : 0;
+    const dir = (r && r.message) || '';
+    const kv = $('dm-storage-kv');
+    if (code !== 0 || !dir) {
+      kv.innerHTML = '<div class="k">状态</div><div class="v dim">无法获取</div>';
+      return;
+    }
+    kv.innerHTML = `
+      <div class="k">目录</div><div class="v">${esc(dir)}</div>
+      <div class="k">状态</div><div class="v">已就绪（读写受限沙箱内）</div>`;
+  }
+
+  async function refreshSettings() {
+    // 设置值通过 info 动作拿（插件读 get_setting 后拼进 JSON）
+    const r = await action('info');
+    let data = null;
+    try { data = JSON.parse((r && r.message) || ''); } catch (e) { data = null; }
+    if (!data) return;
+    $('dm-set-name').textContent = '名字：' + (data.name || '—');
+    $('dm-set-greeting').textContent = '问候语：' + (data.greeting || '—');
+  }
+
+  $('dm-save').onclick = async () => { await run('save_config', '保存配置'); await refreshStorage(); };
+  $('dm-load').onclick = () => run('load_config', '读取配置');
+  $('dm-delete').onclick = async () => {
+    const ok = await host.confirm({
+      title: '删除配置文件',
+      body: '将删除存储沙箱里的 config.json。\n\n这个操作不可撤销。',
+      confirmText: '删除',
+      tone: 'danger',
+    });
+    if (ok !== 0) return;
+    await run('delete_config', '删除配置');
+    await refreshStorage();
+  };
+  $('dm-info').onclick = () => run('storage_info', '存储信息');
+  $('dm-reload-set').onclick = () => refreshSettings();
+
+  (async () => {
+    await refreshStorage();
+    await refreshSettings();
+  })();
+})();
+</script>

@@ -1,0 +1,255 @@
+<!--
+  Nginx · 概览
+
+  内联注入页面：不写 <html>/<head>/<body>，直接用面板的变量和类名。
+
+  服务控制按钮由本页自己画 —— 面板不再内置渲染按钮栏，
+  所以布局、图标、二次确认都在这里控制。
+-->
+<style>
+  /* —— 服务控制 —— */
+  .ng-ctl {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    flex-wrap: wrap;
+  }
+  .ng-ctl .spacer { flex: 1; }
+
+  /* 运行状态指示 */
+  .ng-state {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 15px;
+  }
+  .ng-dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: var(--text-4);
+    flex: 0 0 auto;
+    transition: background .25s, box-shadow .25s;
+  }
+  .ng-dot.on { background: var(--emerald-500); box-shadow: 0 0 0 3px rgba(16, 185, 129, .16); }
+  .ng-dot.off { background: var(--rose-500); box-shadow: 0 0 0 3px rgba(244, 63, 94, .14); }
+  .ng-state-text { font-size: 13px; color: var(--text-1); }
+  .ng-state-sub {
+    font-size: 11.5px;
+    color: var(--text-3);
+    margin-left: auto;
+    font-family: var(--font-mono);
+  }
+
+  /* 信息块 */
+  .ng-facts {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 10px;
+  }
+  .ng-fact {
+    background: var(--surface-sunken);
+    border: 1px solid var(--line-1);
+    border-radius: var(--radius-sm);
+    padding: 11px 13px;
+  }
+  .ng-fact .k { font-size: 11px; color: var(--text-3); margin-bottom: 4px; }
+  .ng-fact .v {
+    font-size: 13px;
+    color: var(--text-1);
+    font-family: var(--font-mono);
+    word-break: break-all;
+  }
+
+  .ng-hint {
+    font-size: 12px;
+    color: var(--text-3);
+    line-height: 1.9;
+    margin-bottom: 14px;
+  }
+  .ng-hint code {
+    background: var(--surface-2);
+    padding: 1px 5px;
+    border-radius: 5px;
+    font-size: 11.5px;
+    font-family: var(--font-mono);
+  }
+</style>
+
+<!-- 状态 -->
+<div class="card">
+  <div class="ng-state">
+    <span class="ng-dot" id="ng-dot"></span>
+    <span class="ng-state-text" id="ng-state">加载中…</span>
+    <span class="ng-state-sub" id="ng-sub"></span>
+  </div>
+  <div class="ng-facts" id="ng-facts"></div>
+</div>
+
+<!-- 服务控制：按钮由本页自己画 -->
+<div class="card" id="ng-ctl-card" style="display:none">
+  <div class="card-title" style="margin-bottom:12px">服务控制</div>
+  <div class="ng-ctl">
+    <button class="btn primary" id="ng-start">启动</button>
+    <button class="btn danger" id="ng-stop">停止</button>
+    <button class="btn" id="ng-restart">重启</button>
+    <button class="btn" id="ng-reload">重载配置</button>
+  </div>
+</div>
+
+<!-- 管理：安装 / 重装 / 卸载 -->
+<div class="card">
+  <div class="card-title" style="margin-bottom:12px">Nginx 管理</div>
+  <div class="ng-hint" id="ng-hint"></div>
+  <div class="ng-ctl">
+    <button class="btn primary" id="ng-install" style="display:none">安装 Nginx</button>
+    <button class="btn" id="ng-reinstall" style="display:none">重装</button>
+    <button class="btn danger" id="ng-uninstall" style="display:none">卸载</button>
+    <span class="spacer"></span>
+    <button class="btn ghost" id="ng-refresh">重新检测</button>
+  </div>
+</div>
+
+<script>
+(async () => {
+  'use strict';
+
+  const $ = (id) => root.querySelector('#' + id);
+  let timer = 0;
+
+  function fmtDur(s) {
+    if (!s) return '—';
+    if (s < 60) return s + ' 秒';
+    const m = Math.floor(s / 60);
+    if (m < 60) return m + ' 分 ' + (s % 60) + ' 秒';
+    return Math.floor(m / 60) + ' 小时 ' + (m % 60) + ' 分';
+  }
+
+  function show(el, on) {
+    if (el) el.style.display = on ? '' : 'none';
+  }
+
+  /** 调用插件动作，返回解析后的 JSON（没有就返回 null）。 */
+  async function actJson(name) {
+    const r = await action(name);
+    const code = r && typeof r.code === 'number' ? r.code : 0;
+    let data = null;
+    try { data = JSON.parse((r && r.message) || ''); } catch (e) { data = null; }
+    return { code, message: (r && r.message) || '', data };
+  }
+
+  async function refresh() {
+    const { data: info } = await actJson('info');
+
+    if (!info) {
+      $('ng-dot').className = 'ng-dot';
+      $('ng-state').textContent = '无法获取状态';
+      $('ng-sub').textContent = '';
+      $('ng-facts').innerHTML = '';
+      show($('ng-ctl-card'), false);
+      show($('ng-install'), false);
+      show($('ng-reinstall'), false);
+      show($('ng-uninstall'), false);
+      $('ng-hint').textContent = '插件可能尚未加载，试试「重新检测」。';
+      return;
+    }
+
+    const installed = !!info.installed;
+
+    // —— 状态 ——
+    if (!installed) {
+      $('ng-dot').className = 'ng-dot';
+      $('ng-state').textContent = '未安装';
+      $('ng-sub').textContent = '';
+      $('ng-facts').innerHTML = '';
+    } else {
+      $('ng-dot').className = 'ng-dot ' + (info.running ? 'on' : 'off');
+      $('ng-state').textContent = info.running ? '运行中' : '已停止';
+      $('ng-sub').textContent = info.running
+        ? `PID ${(info.pids || []).join(', ') || '—'} · 端口 ${info.port}`
+        : `端口 ${info.port}`;
+
+      const facts = [
+        ['版本', info.version || '—'],
+        ['端口', String(info.port || '—') + (info.listening ? ' · 监听中' : '')],
+        ['运行时长', fmtDur(info.uptime)],
+        ['进程数', String((info.pids || []).length)],
+      ];
+      $('ng-facts').innerHTML = facts
+        .map(([k, v]) => `<div class="ng-fact"><div class="k">${esc(k)}</div><div class="v">${esc(String(v))}</div></div>`)
+        .join('');
+    }
+
+    // —— 服务控制：只在已安装时出现 ——
+    show($('ng-ctl-card'), installed);
+
+    // 已停止时「停止」不可点，运行中时「启动」不可点
+    $('ng-stop').disabled = !info.running;
+    $('ng-start').disabled = !!info.running;
+    $('ng-reload').disabled = !info.running;
+
+    // —— 管理 ——
+    show($('ng-install'), !installed);
+    show($('ng-reinstall'), installed);
+    show($('ng-uninstall'), installed);
+
+    $('ng-hint').innerHTML = installed
+      ? '重装会弹窗让你选择安装包，并覆盖 <code>runtime/</code>（配置与日志会丢失）；'
+        + '卸载会停止服务并删除 <code>runtime/</code>。'
+      : '点「安装 Nginx」会弹窗让你选择安装包（<code>nginx-*.zip</code>），'
+        + '选好后自动解压到 <code>runtime/</code>。';
+  }
+
+  /** 执行动作 + 刷新 */
+  async function doAct(name, btn) {
+    if (btn) btn.disabled = true;
+    try {
+      const r = await action(name);
+      const code = r && typeof r.code === 'number' ? r.code : 0;
+      if (code === 0) {
+        if (r.message) toast(r.message, 'ok');
+      } else {
+        toast((r && r.message) || '操作失败', 'err');
+      }
+    } finally {
+      await refresh();
+    }
+  }
+
+  /* ---------- 服务控制 ---------- */
+
+  $('ng-start').onclick = (e) => doAct('start', e.currentTarget);
+  $('ng-stop').onclick = (e) => doAct('stop', e.currentTarget);
+  $('ng-restart').onclick = (e) => doAct('restart', e.currentTarget);
+  $('ng-reload').onclick = (e) => doAct('reload', e.currentTarget);
+
+  /* ---------- 管理 ---------- */
+
+  $('ng-refresh').onclick = () => refresh();
+
+  $('ng-install').onclick = (e) => doAct('install', e.currentTarget);
+
+  $('ng-reinstall').onclick = async (e) => {
+    // 用面板的弹窗做二次确认（比原生 confirm 好看，且点外部不会误关）
+    const idx = await host.confirm({
+      title: '重装 Nginx',
+      body: '重装会重新解压安装包，runtime/ 下的配置与日志都会被覆盖。\n\n确定继续？',
+      confirmText: '继续重装',
+      tone: 'warn',
+    });
+    if (idx !== 0) return;
+    await doAct('reinstall', e.currentTarget);
+  };
+
+  $('ng-uninstall').onclick = (e) => doAct('uninstall', e.currentTarget);
+
+  /* ---------- 启动 ---------- */
+
+  await refresh();
+  timer = setInterval(() => {
+    if (!document.hidden) refresh();
+  }, 4000);
+
+  root.addEventListener('plugin:unmount', () => clearInterval(timer), { once: true });
+})();
+</script>

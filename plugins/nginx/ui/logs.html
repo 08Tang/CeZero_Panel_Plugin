@@ -1,0 +1,178 @@
+<!--
+  Nginx · 运行日志
+
+  内联注入页面：不写 <html>/<head>/<body>，直接用面板的样式变量。
+-->
+<style>
+  .ng-log-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 11px;
+    flex-wrap: wrap;
+  }
+  .ng-log-bar label {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 12px;
+    color: var(--text-3);
+    cursor: pointer;
+    user-select: none;
+  }
+  .ng-log-bar .sel {
+    background: var(--surface-2);
+    color: var(--text-1);
+    border: 1px solid var(--line-2);
+    border-radius: 10px;
+    padding: 4px 9px;
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+    outline: none;
+  }
+  .ng-log-bar .sel:hover { border-color: var(--line-3); }
+  .ng-log-bar .spacer { flex: 1; }
+
+  .ng-logbox {
+    margin: 0;
+    padding: 13px 15px;
+    font: 12px/1.65 var(--font-mono);
+    white-space: pre-wrap;
+    word-break: break-all;
+    background: var(--surface-sunken);
+    border: 1px solid var(--line-1);
+    border-radius: var(--radius-sm);
+    color: rgba(242, 243, 248, .82);
+    overflow: auto;
+    max-height: calc(100vh - 380px);
+    min-height: 220px;
+  }
+  .ng-logbox::-webkit-scrollbar { width: 10px; height: 10px; }
+  .ng-logbox::-webkit-scrollbar-thumb {
+    background: var(--line-2);
+    border-radius: 6px;
+  }
+  .ng-logbox::-webkit-scrollbar-thumb:hover { background: var(--line-3); }
+
+  .lv-err { color: #fda4af; }
+  .lv-warn { color: #fcd34d; }
+  .lv-info { color: #a5b4fc; }
+
+  .ng-log-meta {
+    font-size: 11px;
+    color: var(--text-4);
+    margin-top: 8px;
+    font-family: var(--font-mono);
+  }
+</style>
+
+<div class="card">
+  <div class="ng-log-bar">
+    <label><input type="checkbox" id="ng-auto" checked> 自动刷新</label>
+    <select class="sel" id="ng-file">
+      <option value="error">error.log</option>
+      <option value="access">access.log</option>
+    </select>
+    <select class="sel" id="ng-lines">
+      <option value="200">200 行</option>
+      <option value="500" selected>500 行</option>
+      <option value="1000">1000 行</option>
+      <option value="2000">2000 行</option>
+    </select>
+    <span class="spacer"></span>
+    <button class="btn sm" id="ng-refresh">刷新</button>
+    <button class="btn sm ghost" id="ng-clear">清空</button>
+  </div>
+
+  <pre class="ng-logbox" id="ng-box">（加载中…）</pre>
+  <div class="ng-log-meta" id="ng-meta"></div>
+</div>
+
+<script>
+(async () => {
+  'use strict';
+
+  const $ = (id) => root.querySelector('#' + id);
+  let timer = 0;
+  let loading = false;
+
+  function escHtml(s) {
+    return String(s).replace(/[&<>"']/g, (c) => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+    }[c]));
+  }
+
+  function colorize(text) {
+    return text.split('\n').map((line) => {
+      const t = escHtml(line);
+      if (/\[(error|crit|alert|emerg)\]/.test(line)) return `<span class="lv-err">${t}</span>`;
+      if (/\[warn\]/.test(line)) return `<span class="lv-warn">${t}</span>`;
+      if (/\[notice\]|\[info\]/.test(line)) return `<span class="lv-info">${t}</span>`;
+      return t;
+    }).join('\n');
+  }
+
+  async function load() {
+    if (loading) return;
+    loading = true;
+    const box = $('ng-box');
+    const file = $('ng-file').value;
+    const lines = $('ng-lines').value;
+    try {
+      // 文件名与行数走设置通道（宿主 action 无请求体）
+      await host.api('/settings', {
+        method: 'POST',
+        body: JSON.stringify({ values: { __log_file: file, __log_lines: lines } }),
+      });
+
+      const r = await action('read_log');
+      let data = null;
+      try { data = JSON.parse((r && r.message) || ''); } catch (e) { data = null; }
+
+      if (!data) {
+        box.textContent = '（无法读取日志）';
+        return;
+      }
+      if (!data.ok) {
+        box.textContent = data.error || '（无法读取日志）';
+        return;
+      }
+
+      const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
+      box.innerHTML = colorize(data.content || '（空）');
+      if (atBottom) box.scrollTop = box.scrollHeight;
+      $('ng-meta').textContent = `${data.file} · ${data.lines} 行`;
+    } finally {
+      loading = false;
+    }
+  }
+
+  function schedule() {
+    clearInterval(timer);
+    if ($('ng-auto').checked) {
+      timer = setInterval(() => {
+        if (!document.hidden) load();
+      }, 2000);
+    }
+  }
+
+  $('ng-file').onchange = load;
+  $('ng-lines').onchange = load;
+  $('ng-auto').onchange = schedule;
+  $('ng-refresh').onclick = load;
+
+  $('ng-clear').onclick = async () => {
+    if (!confirm('清空 error.log 与 access.log？')) return;
+    const r = await action('clear_log');
+    if (r && r.code === 0) toast('日志已清空', 'ok');
+    else toast((r && r.message) || '清空失败', 'err');
+    await load();
+  };
+
+  await load();
+  schedule();
+
+  root.addEventListener('plugin:unmount', () => clearInterval(timer), { once: true });
+})();
+</script>

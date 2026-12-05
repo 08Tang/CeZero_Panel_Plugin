@@ -1,0 +1,214 @@
+<!--
+  开发示例 · 概览
+
+  内联注入页面：不写 <html>/<head>/<body>，直接用面板的变量和类名。
+
+  这个页面演示：
+    - 插件自己画服务控制按钮（面板不再内置渲染）
+    - 用 host.confirm / host.alert 做二次确认
+    - 轮询动作拿数据并渲染
+-->
+<style>
+  .dm-state {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 15px;
+  }
+  .dm-dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: var(--text-4);
+    flex: 0 0 auto;
+    transition: background .25s, box-shadow .25s;
+  }
+  .dm-dot.on { background: var(--emerald-500); box-shadow: 0 0 0 3px rgba(16, 185, 129, .16); }
+  .dm-dot.off { background: var(--rose-500); box-shadow: 0 0 0 3px rgba(244, 63, 94, .14); }
+  .dm-state-text { font-size: 13px; color: var(--text-1); }
+  .dm-state-sub {
+    font-size: 11.5px;
+    color: var(--text-3);
+    margin-left: auto;
+    font-family: var(--font-mono);
+  }
+
+  .dm-facts {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+    gap: 10px;
+  }
+  .dm-fact {
+    background: var(--surface-sunken);
+    border: 1px solid var(--line-1);
+    border-radius: var(--radius-sm);
+    padding: 11px 13px;
+  }
+  .dm-fact .k { font-size: 11px; color: var(--text-3); margin-bottom: 4px; }
+  .dm-fact .v {
+    font-size: 13px;
+    color: var(--text-1);
+    font-family: var(--font-mono);
+    word-break: break-all;
+  }
+
+  .dm-ctl { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
+  .dm-ctl .spacer { flex: 1; }
+
+  .dm-note {
+    font-size: 12px;
+    color: var(--text-3);
+    line-height: 1.9;
+    margin-bottom: 13px;
+  }
+  .dm-note code {
+    background: var(--surface-2);
+    padding: 1px 5px;
+    border-radius: 5px;
+    font-size: 11.5px;
+    font-family: var(--font-mono);
+  }
+</style>
+
+<div class="card">
+  <div class="dm-state">
+    <span class="dm-dot" id="dm-dot"></span>
+    <span class="dm-state-text" id="dm-state">加载中…</span>
+    <span class="dm-state-sub" id="dm-sub"></span>
+  </div>
+  <div class="dm-facts" id="dm-facts"></div>
+</div>
+
+<div class="card">
+  <div class="card-title" style="margin-bottom:12px">服务控制</div>
+  <div class="dm-note">
+    按钮由插件页面自己画 —— 面板不再把 <code>actions</code> 渲染成按钮栏。
+  </div>
+  <div class="dm-ctl">
+    <button class="btn primary" id="dm-start">启动</button>
+    <button class="btn danger" id="dm-stop">停止</button>
+    <button class="btn" id="dm-restart">重启</button>
+    <button class="btn" id="dm-reload">重载</button>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-title" style="margin-bottom:12px">快捷演示</div>
+  <div class="dm-note">
+    演示面板提供的弹窗（<code>host.confirm</code> / <code>host.alert</code>）
+    和插件自己发起的弹窗（<code>show_dialog</code>）。
+  </div>
+  <div class="dm-ctl">
+    <button class="btn" id="dm-hello">打个招呼</button>
+    <button class="btn" id="dm-host-confirm">面板确认框</button>
+    <button class="btn" id="dm-plugin-confirm">插件确认框</button>
+    <button class="btn" id="dm-plugin-notice">插件提示框</button>
+    <button class="btn" id="dm-plugin-choice">三选一</button>
+    <span class="spacer"></span>
+    <button class="btn ghost" id="dm-refresh">刷新</button>
+  </div>
+</div>
+
+<script>
+(async () => {
+  'use strict';
+
+  const $ = (id) => root.querySelector('#' + id);
+  let timer = 0;
+
+  function show(el, on) {
+    if (el) el.style.display = on ? '' : 'none';
+  }
+
+  async function actJson(name) {
+    const r = await action(name);
+    const code = r && typeof r.code === 'number' ? r.code : 0;
+    let data = null;
+    try { data = JSON.parse((r && r.message) || ''); } catch (e) { data = null; }
+    return { code, message: (r && r.message) || '', data };
+  }
+
+  async function refresh() {
+    const { data } = await actJson('info');
+
+    if (!data) {
+      $('dm-dot').className = 'dm-dot';
+      $('dm-state').textContent = '无法获取状态';
+      $('dm-sub').textContent = '';
+      $('dm-facts').innerHTML = '';
+      return;
+    }
+
+    const running = !!data.running;
+    $('dm-dot').className = 'dm-dot ' + (running ? 'on' : 'off');
+    $('dm-state').textContent = running ? '运行中' : '已停止';
+    $('dm-sub').textContent = data.uptime ? `已运行 ${data.uptime} 秒` : '';
+
+    $('dm-stop').disabled = !running;
+    $('dm-start').disabled = running;
+    $('dm-reload').disabled = !running;
+
+    const facts = [
+      ['状态', running ? '运行中' : '已停止'],
+      ['累计启动', String(data.start_count ?? '—') + ' 次'],
+      ['问候语', data.greeting || '—'],
+      ['你的名字', data.name || '—'],
+      ['最近操作', data.last_result || '—'],
+      ['插件版本', data.version || '—'],
+    ];
+    $('dm-facts').innerHTML = facts
+      .map(([k, v]) => `<div class="dm-fact"><div class="k">${esc(k)}</div><div class="v">${esc(String(v))}</div></div>`)
+      .join('');
+  }
+
+  async function doAct(name, btn) {
+    if (btn) btn.disabled = true;
+    try {
+      const r = await action(name);
+      const code = r && typeof r.code === 'number' ? r.code : 0;
+      if (code === 0) {
+        if (r.message) toast(r.message, 'ok');
+      } else {
+        toast((r && r.message) || '操作失败', code === -9 ? 'warn' : 'err');
+      }
+    } finally {
+      await refresh();
+    }
+  }
+
+  /* ---------- 服务控制 ---------- */
+  $('dm-start').onclick = (e) => doAct('start', e.currentTarget);
+  $('dm-stop').onclick = (e) => doAct('stop', e.currentTarget);
+  $('dm-restart').onclick = (e) => doAct('restart', e.currentTarget);
+  $('dm-reload').onclick = (e) => doAct('reload', e.currentTarget);
+
+  /* ---------- 快捷演示 ---------- */
+
+  $('dm-hello').onclick = (e) => doAct('hello', e.currentTarget);
+
+  // 面板自己的确认框：返回 0 = 确认
+  $('dm-host-confirm').onclick = async () => {
+    const ok = await host.confirm({
+      title: '面板确认框',
+      body: '这是面板提供的 host.confirm()。\n\n它比原生 confirm 好看，点外部也不会误关。',
+      confirmText: '知道了',
+      tone: 'info',
+    });
+    toast(ok === 0 ? '你点了确认' : '你点了取消', ok === 0 ? 'ok' : 'warn');
+  };
+
+  // 插件自己发起的弹窗（走 show_dialog，异步回传按钮序号）
+  $('dm-plugin-confirm').onclick = (e) => doAct('dialog_confirm', e.currentTarget);
+  $('dm-plugin-notice').onclick = (e) => doAct('dialog_notice', e.currentTarget);
+  $('dm-plugin-choice').onclick = (e) => doAct('dialog_choice', e.currentTarget);
+
+  $('dm-refresh').onclick = () => refresh();
+
+  await refresh();
+  timer = setInterval(() => {
+    if (!document.hidden) refresh();
+  }, 3000);
+
+  root.addEventListener('plugin:unmount', () => clearInterval(timer), { once: true });
+})();
+</script>

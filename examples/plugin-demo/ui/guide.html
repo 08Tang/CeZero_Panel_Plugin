@@ -1,0 +1,184 @@
+<!--
+  开发示例 · 开发指南
+
+  纯文档页面，演示内联页面可以用面板的排版样式。
+-->
+<style>
+  .dm-guide { font-size: 12.5px; line-height: 1.9; color: var(--text-2); }
+  .dm-guide h3 {
+    font-size: 13px;
+    color: var(--text-1);
+    font-weight: 600;
+    margin: 0 0 10px;
+  }
+  .dm-guide h3:not(:first-child) { margin-top: 22px; }
+  .dm-guide p { margin: 0 0 10px; }
+  .dm-guide ul { margin: 0 0 10px; padding-left: 20px; }
+  .dm-guide li { margin-bottom: 5px; }
+  .dm-guide code {
+    background: var(--surface-2);
+    padding: 1px 5px;
+    border-radius: 5px;
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: var(--brand-500);
+  }
+  .dm-guide pre {
+    margin: 0 0 12px;
+    padding: 12px 14px;
+    background: var(--surface-sunken);
+    border: 1px solid var(--line-1);
+    border-radius: var(--radius-sm);
+    font: 11.5px/1.75 var(--font-mono);
+    overflow-x: auto;
+    color: rgba(242, 243, 248, .85);
+  }
+  .dm-guide pre code {
+    background: none;
+    padding: 0;
+    color: inherit;
+  }
+  .dm-guide .warn {
+    border-left: 3px solid var(--amber-400);
+    background: rgba(251, 191, 36, .07);
+    padding: 10px 13px;
+    border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+    margin-bottom: 12px;
+    font-size: 12px;
+  }
+</style>
+
+<div class="card">
+  <div class="dm-guide">
+
+    <h3>内联注入是什么</h3>
+    <p>
+      面板把插件页面的 HTML 拆成「样式 / 结构 / 脚本」三段，直接注入到自己的
+      DOM 里 —— <b>不套 iframe</b>。所以字体、间距、滚动条、主题变量都和面板
+      一致，看起来就是面板的一部分。
+    </p>
+    <p>写页面时注意：</p>
+    <ul>
+      <li><b>不要写</b> <code>&lt;html&gt;</code> / <code>&lt;head&gt;</code> / <code>&lt;body&gt;</code>，直接从内容开始</li>
+      <li>直接用面板的 CSS 变量：<code>var(--text-1)</code>、<code>var(--surface-1)</code>、<code>var(--radius-sm)</code></li>
+      <li>直接用面板的类名：<code>.card</code>、<code>.btn</code>、<code>.btn.primary</code>、<code>.card-title</code></li>
+      <li>插件 CSS 会被 <code>@scope</code> 限定在自己的容器里，不会污染面板</li>
+    </ul>
+
+    <h3>脚本能拿到什么</h3>
+    <p>脚本在独立作用域里执行，拿不到面板的局部变量。作为替代，注入了这些参数：</p>
+    <pre><code>root              // 本页面的容器 DOM
+host.api()        // 请求插件 API
+host.action()     // 调用动作
+host.confirm()    // 二次确认弹窗，返回 0 = 确认
+host.alert()      // 提示弹窗
+action(name)      // 等价 host.action
+toast(msg, type)  // 面板的提示条
+esc(s)            // HTML 转义
+el(tag, cls, html)</code></pre>
+
+    <h3>多页面</h3>
+    <p>在 <code>plugin.toml</code> 里声明多个 <code>[[ui.pages]]</code>，面板自动生成标签栏：</p>
+    <pre><code>[ui]
+mode = "inline"
+
+[[ui.pages]]
+id = "overview"
+title = "概览"
+file = "ui/overview.html"
+
+[[ui.pages]]
+id = "logs"
+title = "日志"
+file = "ui/logs.html"</code></pre>
+
+    <h3>动作按钮由插件自己画</h3>
+    <p>
+      面板<b>不再</b>把 <code>actions</code> 渲染成按钮栏。按钮长什么样、
+      放在哪、要不要二次确认，全由插件页面决定。
+    </p>
+    <pre><code>&lt;button class="btn primary" id="go"&gt;开始&lt;/button&gt;
+
+&lt;script&gt;
+  root.querySelector('#go').onclick = async () =&gt; {
+    const ok = await host.confirm({ title: '确认', body: '要继续吗？' });
+    if (ok !== 0) return;
+    const r = await action('start');
+    toast(r.message, r.code === 0 ? 'ok' : 'err');
+  };
+&lt;/script&gt;</code></pre>
+
+    <h3>异步弹窗与文件选择</h3>
+    <p>
+      <code>show_dialog</code> / <code>pick_file</code> 都是<b>异步</b>的：
+      插件发起后立即返回请求 ID，用户操作完宿主通过
+      <code>on_dialog_result</code> 回调送回结果。
+    </p>
+    <ul>
+      <li>选择类：回调的 <code>path</code> 是选中的路径</li>
+      <li>弹窗类：回调的 <code>path</code> 是<b>被点击按钮的序号</b>（"0" / "1" …）</li>
+      <li>约定：<b>最后一个按钮是确认</b>，其余算取消或次要</li>
+    </ul>
+    <div class="warn">
+      弹窗<b>点击外部不会关闭</b> —— 这是刻意设计，避免用户误触把正在进行的操作丢掉。
+      只能通过按钮离开。
+    </div>
+
+    <h3>下拉菜单自动美化</h3>
+    <p>
+      页面上任何 <code>&lt;select&gt;</code> 都会被自动替换成跟随主题的自绘下拉，
+      不用写额外代码：
+    </p>
+    <pre><code>&lt;select class="sel" id="file"&gt;
+  &lt;option value="error"&gt;error.log&lt;/option&gt;
+  &lt;option value="access"&gt;access.log&lt;/option&gt;
+&lt;/select&gt;</code></pre>
+    <p>
+      选中后会写回原 <code>select</code> 并触发 <code>change</code>，
+      所以原有的监听代码照常工作。
+    </p>
+
+    <h3>数据通道的限制</h3>
+    <p>
+      面板的动作接口<b>没有请求体</b>，也拿不到结构化返回值。所以：
+    </p>
+    <ul>
+      <li>要传参数给动作 → 写进插件设置（<code>POST /api/plugins/&lt;id&gt;/settings</code>）</li>
+      <li>要从动作拿数据 → 把结果序列化成 JSON 塞进 <code>Outcome::message</code>，页面自己 parse</li>
+    </ul>
+    <pre><code>// 插件侧
+Outcome::ok_owned(format!("{{\"running\":{},\"count\":{}}}", running, count))
+
+// 页面侧
+const r = await action('info');
+const data = JSON.parse(r.message);</code></pre>
+
+    <h3>拼 JSON 记得转义</h3>
+    <p>
+      手拼 JSON 时一定要转义，否则 Windows 路径里的反斜杠
+      （<code>C:\a\b</code>）会把 JSON 弄坏：
+    </p>
+    <pre><code>fn json_escape(s: &amp;str) -&gt; String {
+    let mut out = String::new();
+    for c in s.chars() {
+        match c {
+            '"' =&gt; out.push_str("\\\""),
+            '\\' =&gt; out.push_str("\\\\"),
+            '\n' =&gt; out.push_str("\\n"),
+            c =&gt; out.push(c),
+        }
+    }
+    out
+}</code></pre>
+
+    <h3>只用 C ABI</h3>
+    <p>跨 DLL 边界有几条硬规则，违反会直接崩溃：</p>
+    <ul>
+      <li>导出函数都是 <code>extern "C"</code>，结构体是 <code>#[repr(C)]</code></li>
+      <li>不能返回 <code>String</code> / <code>Vec</code> —— 两边分配器不同，释放会崩。用 <code>Str</code>（指针+长度）</li>
+      <li>状态用全局变量（<code>Mutex</code> / <code>OnceLock</code>），别指望构造函数</li>
+      <li>清理逻辑写在 <code>shutdown</code> 里，不要放 <code>Drop</code> —— DLL 卸载时全局变量不保证析构</li>
+    </ul>
+
+  </div>
+</div>

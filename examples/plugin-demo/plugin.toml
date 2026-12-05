@@ -1,0 +1,216 @@
+# 辞零面版插件清单 · 开发示例
+#
+# 这个插件演示插件系统的完整用法：
+#   - [lib]        声明要加载的动态库
+#   - [[menu]]     左侧菜单入口
+#   - [[ui.pages]] 多页面自定义界面（内联注入面板 DOM）
+#   - [[actions]]  可执行动作
+#   - [[settings]] 设置表单
+#
+# 面板**不会**把 actions 渲染成按钮栏 —— 按钮由插件页面自己画，
+# 所以布局、图标、二次确认都能自己控制。
+#
+# 编译方法见 examples/plugin-demo/README.md
+
+id = "demo"
+name = "开发示例"
+name_en = "Plugin Demo"
+description = "插件开发示例：演示 DLL 加载、动作回调、异步弹窗、设置读写与自定义界面。"
+version = "0.3.0"
+api_version = "2"
+author = "CeZero"
+homepage = "https://github.com/08Tang/CeZero_Panel"
+license = "MIT"
+icon = "box"
+accent = "#22d3ee"
+category = "tool"
+order = 100
+default_enabled = false
+tags = ["示例", "开发"]
+
+[lib]
+# 动态库文件名。只写名字时按平台自动补前后缀：
+#   Windows -> demo.dll    Linux -> libdemo.so    macOS -> libdemo.dylib
+file = "demo"
+entry = "cezero_plugin_entry"
+auto_start = false
+
+# ---------------------------------------------------------------- 界面
+#
+# mode = "inline"：面板把页面 HTML 内联注入到自己的 DOM，
+# 字体、间距、滚动条、主题变量都和面板一致。
+#
+# 声明多个 [[ui.pages]] 时，面板会在顶部渲染标签栏切换。
+
+[ui]
+mode = "inline"
+
+[[ui.pages]]
+id = "overview"
+title = "概览"
+file = "ui/overview.html"
+
+[[ui.pages]]
+id = "actions"
+title = "动作演示"
+file = "ui/actions.html"
+
+[[ui.pages]]
+id = "storage"
+title = "存储与设置"
+file = "ui/storage.html"
+
+[[ui.pages]]
+id = "guide"
+title = "开发指南"
+file = "ui/guide.html"
+
+[[menu]]
+id = "demo"
+title = "开发示例"
+icon = "box"
+order = 100
+group = "tool"
+
+[service]
+health = "none"
+
+# ---------------------------------------------------------------- 动作
+#
+# kind = start/stop/restart/reload 会调用 vtable 里对应的函数，
+# 其余走 action()。全部由插件页面调用。
+
+[[actions]]
+id = "start"
+title = "启动"
+kind = "start"
+
+[[actions]]
+id = "stop"
+title = "停止"
+kind = "stop"
+
+[[actions]]
+id = "restart"
+title = "重启"
+kind = "restart"
+
+[[actions]]
+id = "reload"
+title = "重载"
+
+# ---- 基础 ----
+[[actions]]
+id = "hello"
+title = "打个招呼"
+kind = "custom"
+
+[[actions]]
+id = "stats"
+title = "查看统计"
+kind = "custom"
+
+[[actions]]
+id = "info"
+title = "运行信息"
+kind = "custom"
+
+# ---- 弹窗演示 ----
+[[actions]]
+id = "dialog_confirm"
+title = "确认弹窗"
+kind = "custom"
+
+[[actions]]
+id = "dialog_notice"
+title = "提示弹窗"
+kind = "custom"
+
+[[actions]]
+id = "dialog_choice"
+title = "多按钮弹窗"
+kind = "custom"
+
+# ---- 文件选择演示 ----
+[[actions]]
+id = "pick_file"
+title = "选择文件"
+kind = "custom"
+
+[[actions]]
+id = "pick_dir"
+title = "选择目录"
+kind = "custom"
+
+[[actions]]
+id = "save_file"
+title = "保存文件"
+kind = "custom"
+
+[[actions]]
+id = "pick_status"
+title = "查看选择状态"
+kind = "custom"
+
+[[actions]]
+id = "pick_result"
+title = "查看选择结果"
+kind = "custom"
+
+# ---- 存储演示 ----
+[[actions]]
+id = "storage_dir"
+title = "存储目录"
+kind = "custom"
+
+[[actions]]
+id = "save_config"
+title = "保存配置"
+kind = "custom"
+
+[[actions]]
+id = "load_config"
+title = "读取配置"
+kind = "custom"
+
+[[actions]]
+id = "delete_config"
+title = "删除配置"
+kind = "custom"
+
+[[actions]]
+id = "storage_info"
+title = "存储信息"
+kind = "custom"
+
+# ---- 环境 ----
+[[actions]]
+id = "env"
+title = "环境信息"
+kind = "custom"
+
+[[actions]]
+id = "paths"
+title = "查看路径"
+kind = "custom"
+
+# ---- 设置 ----
+[[actions]]
+id = "set_greeting"
+title = "切换问候语"
+kind = "custom"
+
+[[settings]]
+key = "name"
+label = "你的名字"
+kind = "text"
+default = "世界"
+placeholder = "输入名字"
+help = "插件通过 HostApi::get_setting 读取这个值"
+
+[[settings]]
+key = "greeting"
+label = "问候语"
+kind = "text"
+default = "你好"
+help = "插件初始化时读取并写入日志"

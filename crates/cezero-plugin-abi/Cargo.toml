@@ -1,0 +1,17 @@
+[package]
+name = "cezero-plugin-abi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "辞零面版插件 ABI —— 宿主与插件 DLL 之间稳定的 C 接口约定"
+
+# 插件 DLL 与本 crate 必须使用同一份 ABI 定义，
+# 因此单独成 crate，宿主和插件都依赖它。
+[lib]
+name = "cezero_plugin_abi"
+crate-type = ["rlib"]
+
+[dependencies]

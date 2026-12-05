@@ -1,0 +1,24 @@
+[workspace]
+resolver = "2"
+
+# 插件开发 SDK：只包含 ABI 定义和示例插件。
+# 宿主实现（core / server / panel）不在这里。
+members = [
+    "crates/cezero-plugin-abi",
+    "examples/plugin-demo",
+    "plugins/nginx",
+]
+
+[workspace.package]
+version = "3.11.2"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT"
+authors = ["TKexig", "CeZero Technology"]
+repository = "https://github.com/08Tang/CeZero_Panel"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = true

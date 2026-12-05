@@ -1,0 +1,19 @@
+[package]
+name = "cezero-plugin-demo"
+version = "0.3.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT"
+authors = ["TKexig", "CeZero Technology"]
+description = "辞零面版插件开发示例 —— 演示如何用 Rust 编写插件 DLL"
+
+# 关键：产物必须是 cdylib（动态库）。
+# Windows 生成 demo.dll，Linux 生成 libdemo.so，macOS 生成 libdemo.dylib。
+[lib]
+name = "cezero_plugin_demo"
+crate-type = ["cdylib"]
+
+[dependencies]
+# 只依赖 ABI crate，保证与宿主的接口定义完全一致。
+# 注意：不要依赖整个 cezero-core，否则会把宿主代码也打进插件里。
+cezero-plugin-abi = { path = "../../crates/cezero-plugin-abi" }
