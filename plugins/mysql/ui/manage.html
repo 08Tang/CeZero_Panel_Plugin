@@ -1,0 +1,663 @@
+<!--
+  MySQL · 管理
+
+  原「安装」「账号」「配置」三页合并。
+
+  分两段：
+    ① 安装流程（选包 → 解压 → 初始化）—— **只在没安装时显示**
+    ② 账号与端口 —— 装好之后才有意义
+
+  为什么合并：三页各自只有一小块内容，来回切很碎。
+  安装完再也不用看安装流程，让它整块消失最干净。
+-->
+<style>
+  /* ---------- 步骤卡 ---------- */
+  .mm-step {
+    display: flex;
+    gap: 13px;
+    padding: 18px 20px;
+    border-radius: var(--radius-lg);
+    background: var(--surface-1);
+    border: 1px solid var(--line-1);
+    margin-bottom: 13px;
+  }
+  .mm-num {
+    width: 26px; height: 26px; flex: 0 0 26px;
+    border-radius: 50%;
+    display: grid; place-items: center;
+    font-size: 12px; font-weight: 700;
+    background: var(--surface-2);
+    border: 1px solid var(--line-2);
+    color: var(--text-3);
+  }
+  .mm-step.done .mm-num {
+    background: rgba(16,185,129,0.18);
+    border-color: rgba(16,185,129,0.4);
+    color: var(--emerald-400);
+  }
+  .mm-step.active .mm-num {
+    background: rgba(99,102,241,0.2);
+    border-color: rgba(99,102,241,0.45);
+    color: #818cf8;
+  }
+  .mm-body { flex: 1; min-width: 0; }
+  .mm-title {
+    font-size: 13.5px; font-weight: 640; color: var(--text-1);
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    margin-bottom: 5px;
+  }
+  .mm-desc { font-size: 12px; color: var(--text-4); line-height: 1.65; margin-bottom: 12px; }
+
+  /* ---------- 选包 ---------- */
+  .mm-pick { display: flex; gap: 9px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+  .mm-path {
+    flex: 1; min-width: 200px;
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: var(--text-2);
+    background: rgba(0,0,0,0.2);
+    border: 1px solid var(--line-1);
+    border-radius: var(--radius-md);
+    padding: 8px 11px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .mm-path.empty { color: var(--text-4); font-style: italic; }
+
+  /* ---------- 版本选择 ---------- */
+  .mm-ver-row {
+    display: flex; gap: 11px; align-items: center; flex-wrap: wrap;
+    padding: 11px 13px;
+    border-radius: var(--radius-md);
+    background: rgba(0,0,0,0.14);
+    border: 1px solid var(--line-1);
+  }
+  .mm-ver-label { font-size: 12px; color: var(--text-3); }
+  .mm-ver-hint { font-size: 11.5px; color: var(--text-4); line-height: 1.6; margin-top: 9px; }
+  .mm-ver-hint code {
+    font-family: var(--font-mono); font-size: 11px;
+    background: rgba(255,255,255,0.06);
+    padding: 1px 5px; border-radius: 4px;
+  }
+
+  /* ---------- 标签 ---------- */
+  .mm-tag {
+    display: inline-flex; align-items: center; gap: 4px;
+    height: 20px; padding: 0 8px;
+    border-radius: 999px;
+    font-size: 10.5px; font-weight: 600;
+    font-family: var(--font-mono);
+  }
+  .mm-tag.ok { background: rgba(16,185,129,0.16); color: var(--emerald-400); }
+  .mm-tag.bad { background: rgba(244,63,94,0.16); color: var(--rose-400); }
+  .mm-tag.mute { background: rgba(148,163,184,0.14); color: var(--text-3); }
+
+  /* ---------- 密码 ---------- */
+  .mm-pw {
+    display: flex; gap: 9px; align-items: center;
+    margin-bottom: 11px;
+  }
+  .mm-pw-val {
+    flex: 1;
+    font-family: var(--font-mono);
+    font-size: 14px;
+    letter-spacing: 0.4px;
+    color: var(--text-1);
+    background: rgba(0,0,0,0.28);
+    border: 1px solid var(--line-2);
+    border-radius: var(--radius-md);
+    padding: 10px 13px;
+    user-select: all;
+    overflow: hidden; text-overflow: ellipsis;
+  }
+  .mm-pw-val.masked { color: var(--text-4); letter-spacing: 2px; }
+
+  /* ---------- 表单 ---------- */
+  .mm-card {
+    padding: 18px 20px;
+    border-radius: var(--radius-lg);
+    background: var(--surface-1);
+    border: 1px solid var(--line-1);
+    margin-bottom: 13px;
+  }
+  .mm-card-title {
+    font-size: 13.5px; font-weight: 640; color: var(--text-1);
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    margin-bottom: 6px;
+  }
+  .mm-card-desc { font-size: 12px; color: var(--text-4); line-height: 1.65; margin-bottom: 14px; }
+
+  .mm-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 11px; }
+  .mm-label { font-size: 12px; color: var(--text-3); min-width: 84px; flex: 0 0 84px; }
+  .mm-input {
+    flex: 1; min-width: 190px;
+    height: 34px;
+    padding: 0 12px;
+    border-radius: var(--radius-md);
+    background: rgba(0,0,0,0.2);
+    border: 1px solid var(--line-2);
+    color: var(--text-1);
+    font-size: 12.5px;
+    font-family: var(--font-mono);
+    outline: none;
+    transition: border-color .18s;
+  }
+  .mm-input:focus { border-color: #6366f1; }
+  .mm-input::placeholder { color: var(--text-4); font-family: inherit; }
+  .mm-input:disabled { opacity: .5; cursor: not-allowed; }
+  .mm-input.narrow { flex: 0 0 150px; min-width: 150px; }
+
+  /* ---------- 提示条 ---------- */
+  .mm-warn {
+    display: flex; gap: 9px;
+    padding: 11px 13px;
+    border-radius: var(--radius-md);
+    background: rgba(245,158,11,0.08);
+    border: 1px solid rgba(245,158,11,0.22);
+    font-size: 11.5px; line-height: 1.65; color: #f7c46c;
+    margin-bottom: 13px;
+  }
+  .mm-danger {
+    background: rgba(244,63,94,0.08);
+    border-color: rgba(244,63,94,0.24);
+    color: #fda4af;
+  }
+  .mm-note { font-size: 11.5px; color: var(--text-4); line-height: 1.65; }
+  .mm-note code {
+    font-family: var(--font-mono); font-size: 11px;
+    background: rgba(255,255,255,0.06);
+    padding: 1px 5px; border-radius: 4px;
+  }
+
+  /* ---------- 进度条 ---------- */
+  .mm-bar {
+    height: 3px;
+    border-radius: 2px;
+    background: var(--line-1);
+    overflow: hidden;
+    margin-top: 12px;
+    display: none;
+  }
+  .mm-bar.on { display: block; }
+  .mm-bar > i {
+    display: block; height: 100%;
+    width: 38%;
+    border-radius: 2px;
+    background: linear-gradient(90deg, transparent, #6366f1, transparent);
+    animation: mmSlide 1.15s ease-in-out infinite;
+  }
+  @keyframes mmSlide {
+    0%   { transform: translateX(-100%); }
+    100% { transform: translateX(360%); }
+  }
+</style>
+
+<div id="mm-root">
+  <div class="card"><div class="card-title">正在读取…</div></div>
+</div>
+
+<script>
+  (async () => {
+    'use strict';
+
+    const $ = (id) => root.querySelector('#' + id);
+    const R = root.querySelector('#mm-root');
+
+    let S = { info: {}, probe: {} };
+    /** 已显示的密码明文（空 = 未显示） */
+    let revealed = '';
+
+    function tag(text, kind) {
+      return `<span class="mm-tag ${kind}">${esc(text)}</span>`;
+    }
+
+    function fmtSize(n) {
+      if (!n) return '—';
+      const u = ['B', 'KB', 'MB', 'GB'];
+      let i = 0, v = n;
+      while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+      return v.toFixed(v >= 100 || i === 0 ? 0 : 1) + ' ' + u[i];
+    }
+
+    async function load() {
+      try {
+        const r = await action('info');
+        S.info = JSON.parse(r.message || '{}');
+      } catch (_) { S.info = {}; }
+      try {
+        const r = await action('probe');
+        S.probe = JSON.parse(r.message || '{}');
+      } catch (_) { S.probe = {}; }
+    }
+
+    /* ==================== 渲染 ==================== */
+
+    function render() {
+      const i = S.info;
+      const installed = !!i.installed;
+      const inited = !!i.initialized;
+      const running = !!i.running;
+
+      R.innerHTML = `
+        ${installed ? '' : installFlow()}
+        ${inited ? accountSection(i, running) : ''}
+        ${portSection(i, installed)}
+      `;
+
+      if (!installed) bindInstallFlow();
+      if (inited) bindAccount(i, running);
+      bindPort(installed);
+    }
+
+    /* ---------- ① 安装流程（仅未安装时） ---------- */
+
+    function installFlow() {
+      const p = S.probe;
+      const zip = p.local_zip || '';
+      const zipVer = p.zip_version || '';
+      const compatible = p.compatible;
+
+      return `
+        <div class="mm-step ${zip ? 'done' : 'active'}">
+          <div class="mm-num">1</div>
+          <div class="mm-body">
+            <div class="mm-title">
+              选择 MySQL 压缩包
+              ${zipVer ? tag('v' + zipVer, compatible ? 'ok' : 'bad') : ''}
+              ${zip ? tag(fmtSize(p.zip_size), 'mute') : ''}
+            </div>
+            <div class="mm-desc">
+              从 MySQL 官网下载的 <b>Windows (x86, 64-bit), ZIP Archive</b> 便携版。
+              选好后会先校验版本，再解压到 <code>runtime/base/</code>。
+            </div>
+            <div class="mm-pick">
+              <div class="mm-path ${zip ? '' : 'empty'}" title="${esc(zip)}">
+                ${zip ? esc(zip) : '尚未选择压缩包'}
+              </div>
+              <button class="btn" id="mm-pick">选择 zip</button>
+            </div>
+            ${zip && compatible === false ? `
+              <div style="font-size:11.5px;color:var(--rose-400);line-height:1.6">
+                这个包是 MySQL ${esc(p.zip_major || '?')}，当前只适配 ${esc(p.supported)}。
+                配置项在不同版本间有差异，继续安装可能启动失败。
+              </div>` : ''}
+          </div>
+        </div>
+
+        <div class="mm-step ${zip ? 'active' : ''}">
+          <div class="mm-num">2</div>
+          <div class="mm-body">
+            <div class="mm-title">解压安装</div>
+            <div class="mm-desc">
+              把压缩包解开到 <code>runtime/base/</code>。这一步只铺文件，
+              不动数据目录，也不写系统服务。
+            </div>
+            <div class="mm-ver-row">
+              <span class="mm-ver-label">管理器版本</span>
+              <select class="select" id="mm-manager" style="min-width:220px">
+                <option value="auto">自动选择（按安装包判定）</option>
+                <option value="8.4">MySQL 8.4.x</option>
+              </select>
+            </div>
+            <div class="mm-ver-hint">
+              不同版本的 <code>my.ini</code> 配置项不同。比如 8.4 已移除
+              <code>query_cache_*</code>，写进去会让 mysqld 拒绝启动。
+              选「自动选择」时按压缩包版本号判定。
+            </div>
+            <div class="mm-pick" style="margin-top:13px">
+              <button class="btn primary" id="mm-install" ${zip ? '' : 'disabled title="请先选择压缩包"'}>安装</button>
+              <button class="btn ghost" id="mm-probe">重新检测</button>
+            </div>
+            <div class="mm-bar" id="mm-bar-1"><i></i></div>
+          </div>
+        </div>
+
+        <div class="mm-step">
+          <div class="mm-num">3</div>
+          <div class="mm-body">
+            <div class="mm-title">初始化数据目录</div>
+            <div class="mm-desc">
+              执行 <code>mysqld --initialize</code> 生成系统库。
+              MySQL 会给出一个<b>随机 root 密码</b>，我们读出来加密保存。
+              <br>这一步通常要几十秒，期间不要关闭面板。
+            </div>
+            <div class="mm-pick">
+              <button class="btn primary" id="mm-init" disabled>初始化数据目录</button>
+              <span style="font-size:11.5px;color:var(--text-4)">需要先完成解压</span>
+            </div>
+            <div class="mm-bar" id="mm-bar-2"><i></i></div>
+          </div>
+        </div>
+      `;
+    }
+
+    function bindInstallFlow() {
+      const sel = $('mm-manager');
+      const cur = (S.info.manager_version === 'auto' || !S.info.manager_version)
+        ? 'auto' : S.info.manager_version;
+      if ([...sel.options].some((o) => o.value === cur)) sel.value = cur;
+      sel.onchange = async () => {
+        await api('/settings', {
+          method: 'POST',
+          body: JSON.stringify({ values: { manager_version: sel.value } }),
+        });
+        toast('管理器版本已切换', 'ok', 1800);
+        await load();
+        render();
+      };
+
+      $('mm-pick').onclick = async () => {
+        toast('请在弹出的窗口中选择 MySQL 压缩包…', 'info', 3000);
+        const r = await action('pick_zip');
+        if (r && r.code !== 0) {
+          toast(r.message || '选择失败', 'err', 4000);
+          return;
+        }
+        await new Promise((res) => setTimeout(res, 700));
+        await load();
+        render();
+      };
+
+      $('mm-probe').onclick = async () => {
+        await load();
+        render();
+        toast('已重新检测', 'ok', 1600);
+      };
+
+      $('mm-install').onclick = async () => {
+        const bar = $('mm-bar-1');
+        const btn = $('mm-install');
+        bar.classList.add('on');
+        btn.disabled = true;
+        btn.textContent = '解压中…';
+        try {
+          const r = await action('install');
+          const ok = r && r.code === 0;
+          toast((r && r.message) || (ok ? '安装完成' : '安装失败'), ok ? 'ok' : 'err', ok ? 3200 : 6000);
+          await load();
+          render();
+        } finally {
+          bar.classList.remove('on');
+        }
+      };
+
+      // 解压完成后「初始化」才可点（解压会重渲染，所以每次绑定）
+      const initBtn = $('mm-init');
+      if (S.info.installed) {
+        initBtn.disabled = false;
+        initBtn.onclick = async () => {
+          const bar = $('mm-bar-2');
+          bar.classList.add('on');
+          initBtn.disabled = true;
+          initBtn.textContent = '初始化中（可能要几十秒）…';
+          try {
+            const r = await action('initialize');
+            const ok = r && r.code === 0;
+            toast((r && r.message) || (ok ? '初始化完成' : '初始化失败'), ok ? 'ok' : 'err', ok ? 6000 : 8000);
+            await load();
+            render();
+          } finally {
+            bar.classList.remove('on');
+          }
+        };
+      }
+    }
+
+    /* ---------- ② 账号 ---------- */
+
+    function accountSection(i, running) {
+      const hasPw = !!i.has_password;
+      const canForce = !!i.initialized;
+
+      return `
+        <div class="mm-card">
+          <div class="mm-card-title">
+            root 密码
+            ${hasPw
+              ? `<span class="mm-tag ok">${i.password_forced ? '已修改' : '初始密码已保存'}</span>`
+              : '<span class="mm-tag bad">未保存</span>'}
+          </div>
+          <div class="mm-card-desc">
+            初始化时 MySQL 生成的随机密码，已加密保存。换台机器解不开，
+            把配置目录拷走也拿不到明文。
+          </div>
+          ${hasPw
+            ? `<div class="mm-pw">
+                 <div class="mm-pw-val masked" id="mm-pw">••••••••••••</div>
+                 <button class="btn sm ghost" id="mm-show">显示</button>
+                 <button class="btn sm ghost" id="mm-copy">复制</button>
+               </div>`
+            : `<div class="mm-warn">
+                 <span>⚠</span>
+                 <span>还没有保存的密码。忘了的话用下面的「强制修改密码」重置。</span>
+               </div>`}
+          <div class="mm-note">
+            首次登录建议立刻改掉。命令行登录：
+            <code>mysql -h127.0.0.1 -P${esc(i.port || 3306)} -uroot -p</code>
+          </div>
+        </div>
+
+        <div class="mm-card">
+          <div class="mm-card-title">修改密码</div>
+          <div class="mm-card-desc">
+            需要知道当前密码。走 mysql 客户端在线执行 <code>ALTER USER</code>，
+            不会中断已有连接。
+          </div>
+          ${running ? '' : `
+            <div class="mm-warn">
+              <span>⚠</span>
+              <span>MySQL 未运行，无法在线改密。请先在「概览」页启动。</span>
+            </div>`}
+          <div class="mm-row">
+            <span class="mm-label">当前密码</span>
+            <input class="mm-input" id="mm-old" type="password" placeholder="当前 root 密码" autocomplete="off" ${running ? '' : 'disabled'}>
+          </div>
+          <div class="mm-row">
+            <span class="mm-label">新密码</span>
+            <input class="mm-input" id="mm-new" type="password" placeholder="新密码" autocomplete="off" ${running ? '' : 'disabled'}>
+          </div>
+          <div class="mm-row">
+            <span class="mm-label">确认新密码</span>
+            <input class="mm-input" id="mm-new2" type="password" placeholder="再输一次" autocomplete="off" ${running ? '' : 'disabled'}>
+          </div>
+          <div class="mm-row">
+            <button class="btn primary" id="mm-change" ${running ? '' : 'disabled'}>修改密码</button>
+          </div>
+        </div>
+
+        <div class="mm-card">
+          <div class="mm-card-title">强制修改密码</div>
+          <div class="mm-card-desc">
+            忘记当前密码时用。会<b>停服一次</b>，以
+            <code>--skip-grant-tables</code> 临时启动实例改完再关掉。
+          </div>
+          <div class="mm-warn mm-danger">
+            <span>⚠</span>
+            <span>强制改密期间 MySQL 会短暂不可用。如果原来在运行，改完会自动重新启动。</span>
+          </div>
+          <div class="mm-row">
+            <span class="mm-label">新密码</span>
+            <input class="mm-input" id="mm-fnew" type="password" placeholder="新密码" autocomplete="off" ${canForce ? '' : 'disabled'}>
+          </div>
+          <div class="mm-row">
+            <span class="mm-label">确认新密码</span>
+            <input class="mm-input" id="mm-fnew2" type="password" placeholder="再输一次" autocomplete="off" ${canForce ? '' : 'disabled'}>
+          </div>
+          <div class="mm-row">
+            <button class="btn danger" id="mm-force" ${canForce ? '' : 'disabled'}>强制修改密码</button>
+          </div>
+        </div>
+      `;
+    }
+
+    function bindAccount(i, running) {
+      const pwEl = $('mm-pw');
+
+      if ($('mm-show')) {
+        $('mm-show').onclick = async () => {
+          if (revealed) {
+            revealed = '';
+            pwEl.textContent = '••••••••••••';
+            pwEl.classList.add('masked');
+            $('mm-show').textContent = '显示';
+            return;
+          }
+          const r = await action('reveal_password');
+          if (!r || r.code !== 0) {
+            toast((r && r.message) || '读取失败', 'err', 3000);
+            return;
+          }
+          revealed = r.message;
+          pwEl.textContent = r.message;
+          pwEl.classList.remove('masked');
+          $('mm-show').textContent = '隐藏';
+        };
+      }
+
+      if ($('mm-copy')) {
+        $('mm-copy').onclick = async () => {
+          if (!revealed) {
+            const r = await action('reveal_password');
+            if (!r || r.code !== 0) { toast('读取失败', 'err', 3000); return; }
+            revealed = r.message;
+          }
+          try {
+            await navigator.clipboard.writeText(revealed);
+            toast('已复制到剪贴板', 'ok', 1800);
+          } catch (_) {
+            toast('复制失败，请手动选中', 'warn', 2600);
+          }
+        };
+      }
+
+      if ($('mm-change')) $('mm-change').onclick = doChange;
+      if ($('mm-force')) $('mm-force').onclick = doForce;
+    }
+
+    /** 校验两个输入框一致且够长 */
+    function checkPair(a, b, label) {
+      const v1 = $(a).value;
+      const v2 = $(b).value;
+      if (!v1) { toast(`${label}不能为空`, 'warn', 2600); return null; }
+      if (v1 !== v2) { toast('两次输入的密码不一致', 'warn', 2800); return null; }
+      if (v1.length < 6) { toast('密码太短，至少 6 位', 'warn', 2800); return null; }
+      return v1;
+    }
+
+    async function doChange() {
+      const old = $('mm-old').value;
+      if (!old) { toast('请填写当前密码', 'warn', 2600); return; }
+      const nw = checkPair('mm-new', 'mm-new2', '新密码');
+      if (!nw) return;
+
+      const btn = $('mm-change');
+      btn.disabled = true;
+      btn.textContent = '修改中…';
+      try {
+        await api('/settings', {
+          method: 'POST',
+          body: JSON.stringify({ values: { __old_password: old, __new_password: nw } }),
+        });
+        const r = await action('change_password');
+        const ok = r && r.code === 0;
+        toast((r && r.message) || (ok ? '已修改' : '修改失败'), ok ? 'ok' : 'err', ok ? 3200 : 5500);
+        if (ok) {
+          $('mm-old').value = '';
+          $('mm-new').value = '';
+          $('mm-new2').value = '';
+          await load();
+          render();
+        }
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '修改密码';
+      }
+    }
+
+    async function doForce() {
+      const nw = checkPair('mm-fnew', 'mm-fnew2', '新密码');
+      if (!nw) return;
+
+      const idx = await window.showMessage({
+        title: '强制修改密码',
+        body: '会先停止 MySQL，以 --skip-grant-tables 模式临时启动，改完再关掉。\n\n'
+            + '期间数据库短暂不可用；如果原来在运行，改完会自动重启。',
+        buttons: ['取消', '继续'],
+        tone: 'warn',
+      });
+      if (idx !== 1) return;
+
+      const btn = $('mm-force');
+      btn.disabled = true;
+      btn.textContent = '处理中（可能需要十几秒）…';
+      try {
+        await api('/settings', {
+          method: 'POST',
+          body: JSON.stringify({ values: { __new_password: nw } }),
+        });
+        const r = await action('force_change_password');
+        const ok = r && r.code === 0;
+        toast((r && r.message) || (ok ? '已强制修改' : '失败'), ok ? 'ok' : 'err', ok ? 5000 : 6500);
+        if (ok) {
+          $('mm-fnew').value = '';
+          $('mm-fnew2').value = '';
+          await load();
+          render();
+        }
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '强制修改密码';
+      }
+    }
+
+    /* ---------- ③ 端口 ---------- */
+
+    function portSection(i, installed) {
+      return `
+        <div class="mm-card">
+          <div class="mm-card-title">监听端口</div>
+          <div class="mm-card-desc">
+            改完需要<b>重启 MySQL</b> 才生效。端口冲突时 mysqld 会启动失败，
+            请先确认端口没被占用。
+          </div>
+          <div class="mm-row">
+            <span class="mm-label">端口</span>
+            <input class="mm-input narrow" id="mm-port" type="number" min="1" max="65535"
+                   value="${esc(i.port || 3306)}" ${installed ? '' : 'disabled'}>
+            <button class="btn" id="mm-save-port" ${installed ? '' : 'disabled'}>保存</button>
+            ${!installed
+              ? '<span style="font-size:11.5px;color:var(--text-4)">安装后才能改端口</span>'
+              : (i.running ? '<span style="font-size:11.5px;color:var(--amber-400)">运行中，改完需重启</span>' : '')}
+          </div>
+        </div>
+      `;
+    }
+
+    function bindPort(installed) {
+      if (!installed) return;
+      $('mm-save-port').onclick = async () => {
+        const v = $('mm-port').value.trim();
+        const n = Number(v);
+        if (!Number.isInteger(n) || n < 1 || n > 65535) {
+          toast('端口需在 1–65535 之间', 'warn', 2800);
+          return;
+        }
+        await api('/settings', {
+          method: 'POST',
+          body: JSON.stringify({ values: { __port: String(n) } }),
+        });
+        const r = await action('set_port');
+        const ok = r && r.code === 0;
+        toast((r && r.message) || (ok ? '已保存' : '保存失败'), ok ? 'ok' : 'err', ok ? 3000 : 5000);
+        await load();
+        render();
+      };
+    }
+
+    /* ---------- 启动 ---------- */
+
+    await load();
+    render();
+
+    root.addEventListener('plugin:unmount', () => { revealed = ''; }, { once: true });
+  })();
+</script>

@@ -60,12 +60,15 @@ struct State {
     pid: AtomicU32,
     /// 是否已初始化数据目录
     initialized: AtomicBool,
+    /// 启动时刻（用于算运行时长；0 = 未记录）
+    started_at: Mutex<Option<std::time::Instant>>,
 }
 
 static STATE: State = State {
     host: OnceLock::new(),
     pid: AtomicU32::new(0),
     initialized: AtomicBool::new(false),
+    started_at: Mutex::new(None),
 };
 
 fn host() -> Option<&'static HostApi> {
@@ -713,7 +716,6 @@ fn do_install() -> Outcome {
     }
 
     set_setting("installed", "1");
-    invalidate_size_cache();
     let ver = detect_version().unwrap_or_else(|| "未知".into());
     Outcome::ok_owned(format!("MySQL {ver} 已解压到 runtime/base"))
 }
@@ -780,6 +782,7 @@ fn do_start() -> Outcome {
             proc::wait_port(get_port(), 15_000);
             // 状态刚变，清缓存让下次查询立刻反映（而不是等 2 秒 TTL）
             invalidate_pid_cache();
+            mark_started();
             STATE.pid.store(pid, Ordering::SeqCst);
             Outcome::ok_owned(format!("MySQL 已启动（pid {pid}）"))
         }
@@ -835,6 +838,7 @@ fn do_stop() -> Outcome {
     STATE.pid.store(0, Ordering::SeqCst);
     // 清缓存，避免下次查询还报「运行中」（2 秒 TTL 内）
     invalidate_pid_cache();
+    clear_started();
     Outcome::ok_msg("MySQL 已停止")
 }
 
@@ -990,6 +994,13 @@ fn do_reveal_password() -> Outcome {
 /* ============================ 信息 ============================ */
 
 /// 汇总状态，JSON 给页面用。
+///
+/// # 不再包含数据目录大小
+///
+/// 原来这里有 `data_size`，靠递归遍历 `runtime/data` 统计 —— 227MB、
+/// 上万个文件，单次 1.5~2 秒。虽然加了缓存，但概览页本来也不该显示
+/// 这个数字（Nginx 的概览也没有），所以直接去掉统计逻辑，页面也
+/// 不再渲染它。
 fn info_json() -> String {
     let installed = is_installed();
     let initialized = is_initialized();
@@ -1003,19 +1014,21 @@ fn info_json() -> String {
     let listening = running && proc::port_listening(port);
     let version = detect_version().unwrap_or_default();
     let manager = manager_version();
+    let uptime = uptime_secs(running);
+    // 账号页要显示「有没有保存的密码」—— 这不是概览的指标，
+    // 但 info 是页面唯一的取数入口，所以一并带上。
     let has_pw = password::has_password();
     let forced = get_bool("password_forced");
     let runtime = runtime_dir()
         .map(|p| p.display().to_string())
         .unwrap_or_default();
-    let data_size = cached_data_size();
 
     format!(
         "{{\"installed\":{installed},\"initialized\":{initialized},\
 \"running\":{running},\"pid\":{pid},\"port\":{port},\"listening\":{listening},\
 \"version\":\"{}\",\"manager_version\":\"{}\",\"supported\":\"{}\",\
-\"has_password\":{has_pw},\"password_forced\":{forced},\
-\"runtime\":\"{}\",\"data_size\":{data_size},\"exe\":\"{}\"}}",
+\"uptime\":{uptime},\"has_password\":{has_pw},\"password_forced\":{forced},\
+\"runtime\":\"{}\",\"exe\":\"{}\"}}",
         json_escape(&version),
         json_escape(&manager),
         SUPPORTED_MAJOR,
@@ -1028,66 +1041,31 @@ fn info_json() -> String {
     )
 }
 
-/// 目录占用大小（字节）。只算一层递归，够用且快。
-/// 递归统计目录大小。
+/// 已运行秒数。
 ///
-/// # 性能警告
-///
-/// 这个函数**很慢** —— 数据目录里有上万个文件、几百 MB，
-/// 每次遍历要 1.5~2 秒。绝对不能每次请求都调，必须配合
-/// [`cached_data_size`] 使用。
-fn dir_size(dir: &Path) -> u64 {
-    let mut total = 0u64;
-    let Ok(it) = std::fs::read_dir(dir) else {
+/// 只在本次进程生命周期内记录 —— 插件重启后计时会从头开始。
+/// 想更准可以查进程启动时间，但那要走 WMI，太慢，不值当。
+fn uptime_secs(running: bool) -> u64 {
+    if !running {
         return 0;
-    };
-    for e in it.flatten() {
-        let p = e.path();
-        match e.metadata() {
-            Ok(m) if m.is_dir() => total += dir_size(&p),
-            Ok(m) => total += m.len(),
-            Err(_) => {}
-        }
     }
-    total
+    match STATE.started_at.lock() {
+        Ok(g) => g.map(|t| t.elapsed().as_secs()).unwrap_or(0),
+        Err(p) => p.into_inner().map(|t| t.elapsed().as_secs()).unwrap_or(0),
+    }
 }
 
-/// 数据目录大小缓存：`(记录时间, 字节数)`。
-///
-/// 放模块级静态而不是函数内，是为了让 [`invalidate_size_cache`]
-/// 能真正清掉它（安装、删除后要立刻反映新大小）。
-static SIZE_CACHE: Mutex<Option<(std::time::Instant, u64)>> = Mutex::new(None);
-
-/// 带缓存的数据目录大小。
-///
-/// 概览页每次刷新都会问一次大小，如果每次都真去遍历，
-/// 单次请求要 2 秒 —— 页面明显发卡。所以缓存 30 秒：
-/// 用户看到的数字最多旧 30 秒，但响应从 2000ms 降到 <1ms。
-///
-/// 数据目录大小变化很慢（除非在灌大量数据），30 秒完全够。
-fn cached_data_size() -> u64 {
-    const TTL: std::time::Duration = std::time::Duration::from_secs(30);
-
-    let mut guard = match SIZE_CACHE.lock() {
-        Ok(g) => g,
-        Err(p) => p.into_inner(),
-    };
-    if let Some((at, size)) = *guard {
-        if at.elapsed() < TTL {
-            return size;
-        }
+/// 记录启动时刻。
+fn mark_started() {
+    match STATE.started_at.lock() {
+        Ok(mut g) => *g = Some(std::time::Instant::now()),
+        Err(p) => *p.into_inner() = Some(std::time::Instant::now()),
     }
-    let size = data_dir().map(|d| dir_size(&d)).unwrap_or(0);
-    *guard = Some((std::time::Instant::now(), size));
-    size
 }
 
-/// 让大小缓存失效。
-///
-/// 安装、删除 runtime、重新初始化之后调用 —— 这些操作会大幅改变
-/// 目录内容，不该让用户等 30 秒才看到正确数字。
-fn invalidate_size_cache() {
-    match SIZE_CACHE.lock() {
+/// 清掉启动时刻。
+fn clear_started() {
+    match STATE.started_at.lock() {
         Ok(mut g) => *g = None,
         Err(p) => *p.into_inner() = None,
     }
@@ -1241,7 +1219,6 @@ fn do_uninstall_runtime() -> Outcome {
             set_setting("installed", "0");
             set_setting("initialized", "0");
             STATE.initialized.store(false, Ordering::SeqCst);
-            invalidate_size_cache();
             logger("info", "运行时目录已删除");
             Outcome::ok_msg("已删除 runtime/（含数据目录）")
         }

@@ -1,0 +1,208 @@
+<!--
+  MySQL · 运行信息
+
+  从原「配置」页拆出来的：运行时路径、版本、管理器版本、端口状态
+  等只读信息。这些平时不看，但排查问题时需要，所以单独一页。
+
+  刻意**不放**可写项 —— 改端口在「管理」页，避免两处都能改。
+-->
+<style>
+  .mr-card {
+    padding: 18px 20px;
+    border-radius: var(--radius-lg);
+    background: var(--surface-1);
+    border: 1px solid var(--line-1);
+    margin-bottom: 13px;
+  }
+  .mr-title {
+    font-size: 13.5px; font-weight: 640; color: var(--text-1);
+    margin-bottom: 14px;
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  }
+
+  .mr-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  .mr-table tr + tr td { border-top: 1px solid var(--line-1); }
+  .mr-table td { padding: 9px 0; vertical-align: top; }
+  .mr-table td:first-child {
+    width: 130px; color: var(--text-4);
+    padding-right: 14px; white-space: nowrap;
+  }
+  .mr-table td:last-child {
+    color: var(--text-2);
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    word-break: break-all;
+  }
+  .mr-table td:last-child.plain { font-family: inherit; font-size: 12px; }
+
+  /* 状态小胶囊 */
+  .mr-pill {
+    display: inline-flex; align-items: center; gap: 5px;
+    height: 20px; padding: 0 8px;
+    border-radius: 999px;
+    font-size: 10.5px; font-weight: 600;
+    font-family: var(--font-sans, inherit);
+  }
+  .mr-pill.on  { background: rgba(16,185,129,0.16); color: var(--emerald-400); }
+  .mr-pill.off { background: rgba(148,163,184,0.14); color: var(--text-3); }
+  .mr-pill.warn{ background: rgba(245,158,11,0.16); color: var(--amber-400); }
+
+  .mr-ctl { display: flex; gap: 9px; align-items: center; flex-wrap: wrap; }
+  .mr-note { font-size: 11.5px; color: var(--text-4); line-height: 1.65; }
+</style>
+
+<div id="mr-root">
+  <div class="card"><div class="card-title">正在读取…</div></div>
+</div>
+
+<script>
+  (async () => {
+    'use strict';
+
+    const R = root.querySelector('#mr-root');
+    let S = {};
+
+    async function load() {
+      try {
+        const r = await action('info');
+        S = JSON.parse(r.message || '{}');
+      } catch (_) { S = {}; }
+    }
+
+    function pill(text, kind) {
+      return `<span class="mr-pill ${kind}">${esc(text)}</span>`;
+    }
+
+    function render() {
+      const i = S;
+      const installed = !!i.installed;
+      const inited = !!i.initialized;
+      const running = !!i.running;
+
+      if (!installed) {
+        R.innerHTML = `
+          <div class="mr-card">
+            <div class="mr-title">MySQL 尚未安装</div>
+            <div class="mr-note">
+              安装完成后这里会显示版本、路径、端口等运行时信息。
+              到「管理」页安装。
+            </div>
+          </div>`;
+        return;
+      }
+
+      R.innerHTML = `
+        <div class="mr-card">
+          <div class="mr-title">
+            运行状态
+            ${running ? pill('运行中', 'on') : pill('已停止', 'off')}
+            ${inited ? pill('数据目录已就绪', 'on') : pill('未初始化', 'warn')}
+          </div>
+          <table class="mr-table">
+            <tr>
+              <td>版本</td>
+              <td>${esc(i.version || '—')}</td>
+            </tr>
+            <tr>
+              <td>管理器版本</td>
+              <td>${esc(i.manager_version || '—')}
+                <span style="color:var(--text-4);font-size:11px">（适配 ${esc(i.supported || '—')}）</span>
+              </td>
+            </tr>
+            <tr>
+              <td>监听端口</td>
+              <td>${esc(String(i.port || '—'))}
+                ${i.listening ? '<span style="color:var(--emerald-400)"> · 监听中</span>' : ''}
+              </td>
+            </tr>
+            <tr>
+              <td>进程号</td>
+              <td>${running ? esc(String(i.pid)) : '—'}</td>
+            </tr>
+            <tr>
+              <td>已运行</td>
+              <td>${running ? fmtDur(i.uptime) : '—'}</td>
+            </tr>
+          </table>
+        </div>
+
+        <div class="mr-card">
+          <div class="mr-title">路径</div>
+          <table class="mr-table">
+            <tr>
+              <td>运行时目录</td>
+              <td>${esc(i.runtime || '—')}</td>
+            </tr>
+            <tr>
+              <td>mysqld</td>
+              <td>${esc(i.exe || '—')}</td>
+            </tr>
+            <tr>
+              <td>数据目录</td>
+              <td>${esc((i.runtime || '') + '\\data')}</td>
+            </tr>
+            <tr>
+              <td>配置文件</td>
+              <td>${esc((i.runtime || '') + '\\my.ini')}</td>
+            </tr>
+            <tr>
+              <td>错误日志</td>
+              <td>${esc((i.runtime || '') + '\\logs\\error.log')}</td>
+            </tr>
+          </table>
+        </div>
+
+        <div class="mr-card">
+          <div class="mr-title">危险操作</div>
+          <div class="mr-note" style="margin-bottom:13px">
+            删除 <code>runtime/</code> 会一并删掉解压出来的 MySQL 和<b>所有数据</b>，
+            不可恢复。只想卸载插件请用插件列表里的「卸载」按钮。
+          </div>
+          <div class="mr-ctl">
+            <button class="btn danger" id="mr-wipe" ${running ? 'disabled' : ''}>删除 runtime/</button>
+            <button class="btn ghost" id="mr-refresh">刷新</button>
+          </div>
+          ${running ? '<div class="mr-note" style="margin-top:10px">MySQL 运行中，需先停止才能删除</div>' : ''}
+        </div>
+      `;
+
+      $('mr-refresh').onclick = () => refresh();
+      const wipe = $('mr-wipe');
+      if (wipe && !running) wipe.onclick = doWipe;
+    }
+
+    function $(id) { return R.querySelector('#' + id); }
+
+    function fmtDur(s) {
+      if (!s) return '—';
+      if (s < 60) return s + ' 秒';
+      const m = Math.floor(s / 60);
+      if (m < 60) return m + ' 分 ' + (s % 60) + ' 秒';
+      return Math.floor(m / 60) + ' 小时 ' + (m % 60) + ' 分';
+    }
+
+    async function refresh() {
+      await load();
+      render();
+    }
+
+    async function doWipe() {
+      const idx = await window.showMessage({
+        title: '删除运行时目录',
+        body: '将删除 runtime/ 下的全部内容：解压出来的 MySQL、数据目录、配置和日志。\n\n'
+            + '所有数据库内容会永久丢失，无法恢复。',
+        buttons: ['取消', '确认删除'],
+        tone: 'danger',
+      });
+      if (idx !== 1) return;
+
+      const r = await action('uninstall_runtime');
+      const ok = r && r.code === 0;
+      toast((r && r.message) || (ok ? '已删除' : '删除失败'), ok ? 'ok' : 'err', ok ? 3200 : 5500);
+      await refresh();
+    }
+
+    await load();
+    render();
+  })();
+</script>
