@@ -140,6 +140,33 @@ Aborting
 `/api/plugins/<id>/ui/*` 需要 `Authorization` 头，而 `<img>` 标签不会带
 token，必然 401。要么内联 SVG，要么走面板的 `pluginIconHtml`。
 
+### 动作必须在 manifest 里声明
+
+面板按 manifest 里 `[[actions]]` 的 id **精确匹配**转发。代码里实现了
+但没声明的动作，调用会直接返回「动作不存在」—— 不会走到插件里。
+
+`pick_zip` 就踩过这个：`do_pick_zip()` 写好了、`action` 分发也接上了，
+唯独 `plugin.toml` 漏了声明，点「选择 zip」只弹一句「动作不存在」。
+
+**改完动作记得同步 `plugin.toml`**，可以用下面这段核对：
+
+```powershell
+$toml = (Select-String plugin.toml -Pattern '^id = "([a-z_]+)"' -AllMatches).Matches |
+        ForEach-Object { $_.Groups[1].Value }
+$code = (Select-String src\lib.rs -Pattern '^\s+"([a-z_]+)" =>' -AllMatches).Matches |
+        ForEach-Object { $_.Groups[1].Value }
+$code | Where-Object { $_ -notin $toml }   # 代码有、manifest 没有 → 会报「动作不存在」
+```
+
+### 不要自动扫描插件目录里的 zip
+
+原来 `do_install` / `do_probe` 在没设置 `__zip` 时会去插件目录找
+`mysql-*.zip`，看起来贴心，实际很坑：用户把包丢进目录后，页面显示一个
+他**没选过**的路径，点安装就装了，完全绕过「选择安装包」这一步。
+
+现在只认用户通过文件选择器选中的路径，没有就显示「尚未选择压缩包」
+并禁用安装按钮。
+
 ---
 
 ## 性能

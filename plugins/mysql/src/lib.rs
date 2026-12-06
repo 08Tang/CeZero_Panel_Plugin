@@ -642,21 +642,17 @@ unsafe extern "C" fn mysql_on_dialog_result(
 
 /// 安装：从面板选中的 zip 解压到 `runtime/base/`。
 ///
-/// zip 路径由页面通过设置临时键 `__zip` 传进来。
+/// zip 路径由页面通过设置临时键 `__zip` 传进来 —— **只认用户选的**。
+///
+/// 以前这里会「插件目录里没设置就自动找一个 mysql-*.zip」，看起来很
+/// 贴心，实际很坑：用户把包丢进插件目录后，页面会显示一个他没选过的
+/// 路径，点安装就装了，完全绕过了「选择安装包」这一步。现在没有显式
+/// 路径就直接拒绝，让用户自己去选。
 fn do_install() -> Outcome {
     let zip_path = match get_setting("__zip") {
         Some(p) if !p.trim().is_empty() => p.trim().to_string(),
         _ => {
-            // 没有显式路径时，找插件目录里是否有用户放进去的包
-            match find_local_zip() {
-                Some(p) => p.display().to_string(),
-                None => {
-                    return Outcome::err(
-                        Code::InvalidArg,
-                        "请先选择 MySQL 压缩包（zip）",
-                    )
-                }
-            }
+            return Outcome::err(Code::InvalidArg, "请先选择 MySQL 压缩包（zip）");
         }
     };
 
@@ -718,22 +714,6 @@ fn do_install() -> Outcome {
     set_setting("installed", "1");
     let ver = detect_version().unwrap_or_else(|| "未知".into());
     Outcome::ok_owned(format!("MySQL {ver} 已解压到 runtime/base"))
-}
-
-/// 在插件目录里找一个 MySQL zip（用户可能直接拷进去）。
-fn find_local_zip() -> Option<PathBuf> {
-    let root = plugin_root()?;
-    let it = std::fs::read_dir(&root).ok()?;
-    for e in it.flatten() {
-        let p = e.path();
-        if p.is_file() {
-            let name = p.file_name()?.to_string_lossy().to_lowercase();
-            if name.starts_with("mysql-") && name.ends_with(".zip") {
-                return Some(p);
-            }
-        }
-    }
-    None
 }
 
 /* ============================ 启停 ============================ */
@@ -1128,15 +1108,13 @@ fn do_probe() -> Outcome {
         parts.push("\"zip_version\":\"\"".to_string());
     }
 
-    // 当前生效的压缩包路径。
+    // 当前生效的压缩包路径 —— **只来自用户选择**。
     //
-    // 优先用用户选的（__zip），没有才回退到插件目录里找到的包。
-    // 之前只查 find_local_zip()，导致用户选完包后页面仍显示
-    // 「尚未选择压缩包」—— 选中的路径其实已经存进设置了。
+    // 以前这里会回退到「插件目录里扫到的 mysql-*.zip」，导致用户明明
+    // 没选过包，页面却显示一个路径。现在只认 __zip。
     let local = get_setting("__zip")
         .filter(|s| !s.trim().is_empty())
         .map(|s| s.trim().to_string())
-        .or_else(|| find_local_zip().map(|p| p.display().to_string()))
         .unwrap_or_default();
     parts.push(format!("\"local_zip\":\"{}\"", json_escape(&local)));
 
