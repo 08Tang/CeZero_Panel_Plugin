@@ -272,7 +272,6 @@ fn running_pid() -> u32 {
         }
         return p;
     }
-
     STATE.pid.store(0, Ordering::SeqCst);
     if let Ok(mut g) = ALIVE_CACHE.lock() {
         *g = None;
@@ -552,6 +551,13 @@ fn ensure_tcp_account(password: &str) {
         proc::kill_force(pid);
     }
 
+    // 临时实例已经关掉，必须清掉进程缓存。
+    //
+    // 否则 running_pid 可能缓存着这个临时实例的 PID，
+    // 接下来用户点「启动」会被误判成「已在运行」—— 实测踩过。
+    // 临时实例和真实例都叫 mysqld.exe，靠进程名区分不了。
+    invalidate_pid_cache();
+
     if ok {
         logger("info", "已补建 root@127.0.0.1 账号");
     } else {
@@ -741,7 +747,16 @@ fn do_start() -> Outcome {
         );
     }
     if is_running() {
-        return Outcome::err(Code::AlreadyRunning, "MySQL 已在运行");
+        // 光有进程还不够 —— 那个进程可能监听在别的端口（比如补建账号
+        // 时起的临时实例用 port+1）。要确认目标端口真的被占用了，
+        // 否则会误报「已在运行」而实际上端口没人听。
+        if proc::port_listening(get_port()) {
+            return Outcome::err(Code::AlreadyRunning, "MySQL 已在运行");
+        }
+        logger(
+            "warn",
+            "检测到 mysqld 进程但目标端口未监听，按未运行处理",
+        );
     }
 
     let exe = match mysqld_exe() {
@@ -932,6 +947,8 @@ fn do_force_change_password() -> Outcome {
     if proc::alive(pid) {
         proc::kill_force(pid);
     }
+    // 临时实例已关，清掉进程缓存（否则会被误判成主实例还在跑）
+    invalidate_pid_cache();
 
     match result {
         Ok(()) => {
