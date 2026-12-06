@@ -1,10 +1,10 @@
 id = "mysql"
 name = "MySQL"
-description = "便携版 MySQL 数据库。安装、初始化、启停与账号管理，不写入系统服务。"
-version = "0.2.0"
+description = "开源关系型数据库，用于存储与管理业务数据。"
+version = "0.2.1"
 api_version = "2"
 author = "TKexig"
-category = "数据库"
+category = "service"
 order = 30
 default_enabled = false
 icon = "@mysql/ui/mysql.svg"

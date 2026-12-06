@@ -15,7 +15,7 @@ dependencies = [
 
 [[package]]
 name = "cezero-plugin-mysql"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "cezero-plugin-abi",
 ]
