@@ -1,0 +1,399 @@
+<!--
+  MySQL · 安装
+
+  三步：选包 → 解压安装 → 初始化数据目录。
+
+  为什么分开：解压只是铺文件，初始化才真正跑 mysqld 建系统库。
+  初始化很慢（几十秒），失败时用户能清楚看到卡在哪一步。
+-->
+<style>
+  .mi-step {
+    display: flex;
+    gap: 13px;
+    padding: 18px 20px;
+    border-radius: var(--radius-lg);
+    background: var(--surface-1);
+    border: 1px solid var(--line-1);
+    margin-bottom: 13px;
+  }
+  .mi-num {
+    width: 26px; height: 26px; flex: 0 0 26px;
+    border-radius: 50%;
+    display: grid; place-items: center;
+    font-size: 12px; font-weight: 700;
+    background: var(--surface-2);
+    border: 1px solid var(--line-2);
+    color: var(--text-3);
+  }
+  .mi-step.done .mi-num {
+    background: rgba(16,185,129,0.18);
+    border-color: rgba(16,185,129,0.4);
+    color: var(--emerald-400);
+  }
+  .mi-step.active .mi-num {
+    background: rgba(99,102,241,0.2);
+    border-color: rgba(99,102,241,0.45);
+    color: var(--brand-400, #818cf8);
+  }
+  .mi-body { flex: 1; min-width: 0; }
+  .mi-title {
+    font-size: 13.5px; font-weight: 640; color: var(--text-1);
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    margin-bottom: 5px;
+  }
+  .mi-desc { font-size: 12px; color: var(--text-4); line-height: 1.65; margin-bottom: 12px; }
+
+  /* 选包行 */
+  .mi-pick {
+    display: flex; gap: 9px; align-items: center; flex-wrap: wrap;
+    margin-bottom: 10px;
+  }
+  .mi-path {
+    flex: 1; min-width: 200px;
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: var(--text-2);
+    background: var(--surface-0, rgba(0,0,0,0.2));
+    border: 1px solid var(--line-1);
+    border-radius: var(--radius-md);
+    padding: 8px 11px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .mi-path.empty { color: var(--text-4); font-style: italic; }
+
+  /* 版本选择行 */
+  .mi-ver-row {
+    display: flex; gap: 11px; align-items: center; flex-wrap: wrap;
+    padding: 11px 13px;
+    border-radius: var(--radius-md);
+    background: rgba(0,0,0,0.14);
+    border: 1px solid var(--line-1);
+  }
+  .mi-ver-label { font-size: 12px; color: var(--text-3); }
+  .mi-ver-hint {
+    font-size: 11.5px; color: var(--text-4); line-height: 1.6;
+    margin-top: 9px;
+  }
+  .mi-ver-hint code {
+    font-family: var(--font-mono); font-size: 11px;
+    background: rgba(255,255,255,0.06);
+    padding: 1px 5px; border-radius: 4px;
+  }
+
+  /* 版本标签 */
+  .mi-tag {
+    display: inline-flex; align-items: center; gap: 4px;
+    height: 20px; padding: 0 8px;
+    border-radius: 999px;
+    font-size: 10.5px; font-weight: 600;
+    font-family: var(--font-mono);
+  }
+  .mi-tag.ok { background: rgba(16,185,129,0.16); color: var(--emerald-400); }
+  .mi-tag.bad { background: rgba(244,63,94,0.16); color: var(--rose-400); }
+  .mi-tag.mute { background: rgba(148,163,184,0.14); color: var(--text-3); }
+
+  /* 密码展示框 */
+  .mi-pw {
+    margin-top: 13px;
+    padding: 14px 16px;
+    border-radius: var(--radius-md);
+    background: rgba(16,185,129,0.07);
+    border: 1px solid rgba(16,185,129,0.25);
+  }
+  .mi-pw-t {
+    font-size: 12px; font-weight: 620; color: var(--emerald-400);
+    margin-bottom: 9px; display: flex; align-items: center; gap: 7px;
+  }
+  .mi-pw-row { display: flex; gap: 9px; align-items: center; }
+  .mi-pw-val {
+    flex: 1;
+    font-family: var(--font-mono);
+    font-size: 14px;
+    letter-spacing: 0.4px;
+    color: var(--text-1);
+    background: rgba(0,0,0,0.28);
+    border: 1px solid var(--line-2);
+    border-radius: var(--radius-md);
+    padding: 9px 12px;
+    overflow: hidden; text-overflow: ellipsis;
+    user-select: all;
+  }
+  .mi-pw-note { font-size: 11.5px; color: var(--text-4); line-height: 1.6; margin-top: 9px; }
+
+  /* 进度条 */
+  .mi-bar {
+    height: 3px;
+    border-radius: 2px;
+    background: var(--line-1);
+    overflow: hidden;
+    margin-top: 12px;
+    display: none;
+  }
+  .mi-bar.on { display: block; }
+  .mi-bar > i {
+    display: block; height: 100%;
+    width: 38%;
+    border-radius: 2px;
+    background: linear-gradient(90deg, transparent, var(--brand-500, #6366f1), transparent);
+    animation: miSlide 1.15s ease-in-out infinite;
+  }
+  @keyframes miSlide {
+    0%   { transform: translateX(-100%); }
+    100% { transform: translateX(360%); }
+  }
+</style>
+
+<div id="mi-root">
+  <div class="card"><div class="card-title">正在读取…</div></div>
+</div>
+
+<script>
+  const R = root.querySelector('#mi-root');
+
+  /** 当前状态快照 */
+  let S = { info: {}, probe: {} };
+
+  function tag(text, kind) {
+    return `<span class="mi-tag ${kind}">${esc(text)}</span>`;
+  }
+
+  function fmtSize(n) {
+    if (!n) return '—';
+    const u = ['B', 'KB', 'MB', 'GB'];
+    let i = 0, v = n;
+    while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+    return v.toFixed(v >= 100 || i === 0 ? 0 : 1) + ' ' + u[i];
+  }
+
+  /** 拉信息与探测结果 */
+  async function load() {
+    try {
+      const r = await action('info');
+      S.info = JSON.parse(r.message || '{}');
+    } catch (_) { S.info = {}; }
+    try {
+      const r = await action('probe');
+      S.probe = JSON.parse(r.message || '{}');
+    } catch (_) { S.probe = {}; }
+  }
+
+  /** 渲染整个页面 */
+  function render() {
+    const i = S.info, p = S.probe;
+    const installed = !!i.installed;
+    const inited = !!i.initialized;
+    const zip = p.local_zip || '';
+    const zipVer = p.zip_version || '';
+    const compatible = p.compatible;
+
+    // 步骤状态
+    const s1 = zip ? 'done' : 'active';
+    const s2 = installed ? 'done' : (zip ? 'active' : '');
+    const s3 = inited ? 'done' : (installed ? 'active' : '');
+
+    R.innerHTML = `
+      <!-- ① 选择压缩包 -->
+      <div class="mi-step ${s1}">
+        <div class="mi-num">1</div>
+        <div class="mi-body">
+          <div class="mi-title">
+            选择 MySQL 压缩包
+            ${zipVer ? tag('v' + zipVer, compatible ? 'ok' : 'bad') : ''}
+            ${zip ? tag(fmtSize(p.zip_size), 'mute') : ''}
+          </div>
+          <div class="mi-desc">
+            从 MySQL 官网下载的 <b>Windows (x86, 64-bit), ZIP Archive</b> 便携版。
+            选好后会先校验版本，再解压到 <code>runtime/base/</code>。
+          </div>
+          <div class="mi-pick">
+            <div class="mi-path ${zip ? '' : 'empty'}" title="${esc(zip)}">
+              ${zip ? esc(zip) : '尚未选择压缩包'}
+            </div>
+            <button class="btn" id="mi-pick">选择 zip</button>
+          </div>
+          ${zip && compatible === false ? `
+            <div style="font-size:11.5px;color:var(--rose-400);line-height:1.6">
+              这个包是 MySQL ${esc(p.zip_major || '?')}，当前只适配 ${esc(p.supported)}。
+              配置项在不同版本间有差异，继续安装可能启动失败。
+            </div>` : ''}
+        </div>
+      </div>
+
+      <!-- ② 管理器版本 + 安装 -->
+      <div class="mi-step ${s2}">
+        <div class="mi-num">2</div>
+        <div class="mi-body">
+          <div class="mi-title">
+            解压安装
+            ${installed ? tag('已安装 v' + esc(i.version || '?'), 'ok') : ''}
+          </div>
+          <div class="mi-desc">
+            把压缩包解开到 <code>runtime/base/</code>。这一步只铺文件，
+            不动数据目录，也不写系统服务。
+          </div>
+          <div class="mi-ver-row">
+            <span class="mi-ver-label">管理器版本</span>
+            <select class="select" id="mi-manager" style="min-width:220px">
+              <option value="auto">自动选择（按安装包判定）</option>
+              <option value="8.4">MySQL 8.4.x</option>
+            </select>
+            <span style="font-size:11.5px;color:var(--text-4)">
+              当前：<b>${esc(i.manager_version || '8.4')}</b>
+            </span>
+          </div>
+          <div class="mi-ver-hint">
+            不同版本的 <code>my.ini</code> 配置项不同。比如 8.4 已移除
+            <code>query_cache_*</code>，写进去会让 mysqld 拒绝启动。
+            选「自动选择」时按压缩包版本号判定。
+          </div>
+          <div class="mi-pick" style="margin-top:13px">
+            <button class="btn primary" id="mi-install" ${zip ? '' : 'disabled title="请先选择压缩包"'}>
+              ${installed ? '重新安装' : '安装'}
+            </button>
+            <button class="btn ghost" id="mi-probe">重新检测</button>
+          </div>
+          <div class="mi-bar" id="mi-bar-1"><i></i></div>
+        </div>
+      </div>
+
+      <!-- ③ 初始化 -->
+      <div class="mi-step ${s3}">
+        <div class="mi-num">3</div>
+        <div class="mi-body">
+          <div class="mi-title">
+            初始化数据目录
+            ${inited ? tag('已初始化', 'ok') : ''}
+          </div>
+          <div class="mi-desc">
+            执行 <code>mysqld --initialize</code> 生成系统库。
+            MySQL 会给出一个<b>随机 root 密码</b>，我们读出来加密保存，稍后显示给你。
+            <br>这一步通常要几十秒，期间不要关闭面板。
+          </div>
+          <div class="mi-pick">
+            <button class="btn ${inited ? '' : 'primary'}" id="mi-init"
+                    ${installed && !inited ? '' : 'disabled'}>
+              ${inited ? '重新初始化' : '初始化数据目录'}
+            </button>
+            ${inited ? '<span style="font-size:11.5px;color:var(--text-4)">已初始化，重复执行需要先清空 runtime/data</span>' : ''}
+          </div>
+          <div class="mi-bar" id="mi-bar-2"><i></i></div>
+        </div>
+      </div>
+
+      <!-- 初始密码展示 -->
+      <div id="mi-pw-slot"></div>
+    `;
+
+    // 同步下拉框
+    const sel = R.querySelector('#mi-manager');
+    const cur = (i.manager_version === 'auto' || !i.manager_version) ? 'auto' : i.manager_version;
+    if ([...sel.options].some((o) => o.value === cur)) sel.value = cur;
+    sel.onchange = async () => {
+      await api('/settings', {
+        method: 'POST',
+        body: JSON.stringify({ manager_version: sel.value }),
+      });
+      toast('管理器版本已切换', 'ok', 1800);
+      await load();
+      render();
+    };
+
+    // 选包
+    R.querySelector('#mi-pick').onclick = pickZip;
+    R.querySelector('#mi-probe').onclick = async () => {
+      await load();
+      render();
+      toast('已重新检测', 'ok', 1600);
+    };
+    R.querySelector('#mi-install').onclick = doInstall;
+    R.querySelector('#mi-init').onclick = doInit;
+
+    // 已有密码就显示出来
+    if (i.has_password) showPassword();
+  }
+
+  /** 选 zip */
+  async function pickZip() {
+    // 面板提供 pick_file：插件发起后立即返回，用户选完通过回调通知。
+    // 但这里更简单 —— 用面板的 api 直接问？没有这种接口。
+    // 走动作：把选包交给插件，插件用宿主回调 pick_file。
+    toast('请在弹出的窗口中选择 MySQL 压缩包…', 'info', 3000);
+    const r = await action('pick_zip');
+    if (r && r.code !== 0) {
+      toast(r.message || '选择失败', 'err', 4000);
+      return;
+    }
+    // 插件会把路径写进设置，稍等一下再读
+    await new Promise((res) => setTimeout(res, 600));
+    await load();
+    render();
+  }
+
+  /** 安装 */
+  async function doInstall() {
+    const bar = R.querySelector('#mi-bar-1');
+    const btn = R.querySelector('#mi-install');
+    bar.classList.add('on');
+    btn.disabled = true;
+    btn.textContent = '解压中…';
+    try {
+      const r = await action('install');
+      const ok = r && r.code === 0;
+      toast((r && r.message) || (ok ? '安装完成' : '安装失败'), ok ? 'ok' : 'err', ok ? 3200 : 6000);
+      await load();
+      render();
+    } finally {
+      bar.classList.remove('on');
+    }
+  }
+
+  /** 初始化 */
+  async function doInit() {
+    const bar = R.querySelector('#mi-bar-2');
+    const btn = R.querySelector('#mi-init');
+    bar.classList.add('on');
+    btn.disabled = true;
+    btn.textContent = '初始化中（可能要几十秒）…';
+    try {
+      const r = await action('initialize');
+      const ok = r && r.code === 0;
+      toast((r && r.message) || (ok ? '初始化完成' : '初始化失败'), ok ? 'ok' : 'err', ok ? 6000 : 8000);
+      await load();
+      render();
+    } finally {
+      bar.classList.remove('on');
+    }
+  }
+
+  /** 显示已保存的密码 */
+  async function showPassword() {
+    const slot = R.querySelector('#mi-pw-slot');
+    if (!slot) return;
+    const r = await action('reveal_password');
+    if (!r || r.code !== 0) return;
+    slot.innerHTML = `
+      <div class="mi-pw">
+        <div class="mi-pw-t">🔑 root 初始密码</div>
+        <div class="mi-pw-row">
+          <div class="mi-pw-val" id="mi-pw-val">${esc(r.message)}</div>
+          <button class="btn sm ghost" id="mi-pw-copy">复制</button>
+          <button class="btn sm ghost" id="mi-pw-hide">隐藏</button>
+        </div>
+        <div class="mi-pw-note">
+          已加密保存在 <code>runtime/root.pw</code>，换台机器解不开。
+          首次登录后建议到「账号」页改掉它。
+        </div>
+      </div>`;
+    slot.querySelector('#mi-pw-copy').onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(r.message);
+        toast('已复制到剪贴板', 'ok', 1800);
+      } catch (_) {
+        toast('复制失败，请手动选中', 'warn', 2600);
+      }
+    };
+    slot.querySelector('#mi-pw-hide').onclick = () => { slot.innerHTML = ''; };
+  }
+
+  (async () => { await load(); render(); })();
+</script>

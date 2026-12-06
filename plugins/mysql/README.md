@@ -1,0 +1,187 @@
+# MySQL 插件
+
+便携版 MySQL 管理插件。**不注册系统服务**，所有文件都在插件目录自己的
+`runtime/` 下 —— 删掉插件目录就等于彻底卸载。
+
+当前适配 **MySQL 8.4**（实测 8.4.13.1）。
+
+---
+
+## 功能
+
+| 页面 | 能做什么 |
+| --- | --- |
+| 概览 | 运行状态、端口、PID、数据目录占用、快捷启停 |
+| 安装 | 选 zip → 解压 → 初始化数据目录，读出随机 root 密码 |
+| 账号 | 查看初始密码、在线改密、忘记密码时强制改密 |
+| 配置 | 改端口、查看运行时信息、删除 runtime/ |
+| 日志 | 读 mysqld 错误日志（可调行数） |
+
+---
+
+## 安装流程
+
+分三步，故意不合成一步 —— 每步都可能失败，分开才好定位。
+
+### ① 选择压缩包
+
+从 [MySQL 官网](https://dev.mysql.com/downloads/mysql/) 下载
+**Windows (x86, 64-bit), ZIP Archive**，不用解压，直接选那个 zip。
+
+选完会读出版本号。如果主版本不是 8.4，页面会给出警告：
+不同版本的 `my.ini` 配置项有差异，强行装可能起不来。
+
+### ② 解压安装
+
+解开到 `runtime/base/`，自动把压缩包里那层
+`mysql-8.4.13.1-winx64/` 提平，让 `runtime/base/bin/mysqld.exe` 就位。
+
+这一步只铺文件，不动数据目录，也不写系统服务。
+
+**管理器版本**下拉框：
+
+- `自动选择`（默认）：按压缩包版本号判定
+- `MySQL 8.4.x`：强制按 8.4 的模板写配置
+
+不同版本的 `my.ini` 差别不小。最典型的是 8.4 **移除了**
+`query_cache_*`，写进去 mysqld 会直接拒绝启动。
+
+### ③ 初始化数据目录
+
+执行 `mysqld --initialize` 建系统库。**通常要十几到几十秒**，
+期间不要关面板。
+
+完成后 MySQL 会给出一个随机 root 密码，插件从错误日志里读出来：
+
+```text
+[Note] A temporary password is generated for root@localhost: xY9!kLm2#pQw
+```
+
+读到后**加密保存**到 `runtime/root.pw`，页面上可以随时「显示 / 复制」。
+
+---
+
+## 密码是怎么存的
+
+用**机器绑定的流式 XOR + base64**，不是强加密，但够用：
+
+- 密钥由「机器名 + 用户名 + 固定盐」派生，换台机器解不开。
+  把整个插件目录拷走也拿不到明文密码。
+- 存的是 base64，肉眼看不出内容。
+
+**为什么不用 AES**：插件不能引第三方 crate（会把额外代码打进 DLL），
+标准库没有加密原语。自己实现 AES 容易出错，反而更危险。
+XOR + 机器绑定对「防止配置被随手拷走」这个威胁模型是够的。
+
+需要更强保护时，应改用系统凭据管理器（Windows Credential Manager）。
+
+---
+
+## 踩过的坑
+
+这几条都是实测踩出来的，写在这里避免以后「优化」时改回去。
+
+### 不能加 `skip-name-resolve`
+
+MySQL 初始化只建 `root@localhost`。加了 `skip-name-resolve` 后，
+从 `127.0.0.1` 发起的 TCP 连接会被当成主机名 `127.0.0.1`，
+匹配不到 `localhost`，直接报：
+
+```text
+ERROR 1130 (HY000): Host '127.0.0.1' is not allowed to connect
+```
+
+症状很迷惑：初始化成功、密码也对，就是登不进去。
+
+### 改密必须带 `--connect-expired-password`
+
+`--initialize` 生成的随机密码处于**已过期**状态，首次登录前不改密码
+什么都做不了。不带这个参数会报：
+
+```text
+Please use --connect-expired-password option or invoke mysql in interactive mode
+```
+
+### 停止要用 `mysqladmin shutdown`，不能用 taskkill
+
+面板以 Windows 服务运行时，它拉起的 mysqld 继承服务账户权限。
+普通权限的进程去 `taskkill` 会被拒绝（`Access is denied`），
+**加 `/F` 也不行**。
+
+`mysqladmin shutdown` 是通过 MySQL 协议发关闭命令，由 mysqld 自己退出，
+不需要进程权限。这是唯一可靠的办法。
+
+### 强制改密不能用 TCP
+
+`--skip-grant-tables` 会**强制关闭 TCP**，日志里能看到：
+
+```text
+ready for connections ... port: 0
+[ERROR] TCP/IP, --shared-memory, or --named-pipe should be configured on NT OS
+Aborting
+```
+
+加 `--port` / `--skip-networking=0` 都没用 —— 这个选项就是要把网络关掉。
+所以临时实例必须带 `--enable-named-pipe`，客户端走 `--protocol=PIPE`。
+
+另外这种模式下 `ALTER USER` 不可用，必须先 `FLUSH PRIVILEGES`
+把权限表加载回来。
+
+### 插件图标不能用 `<img src>` 引静态资源
+
+`/api/plugins/<id>/ui/*` 需要 `Authorization` 头，而 `<img>` 标签不会带
+token，必然 401。要么内联 SVG，要么走面板的 `pluginIconHtml`。
+
+---
+
+## 目录结构
+
+```text
+plugins/mysql/
+├── plugin.toml          # 清单：页面、动作、设置、生命周期钩子
+├── mysql.dll            # 编译产物
+├── ui/
+│   ├── mysql.svg        # 插件图标
+│   ├── overview.html
+│   ├── install.html
+│   ├── account.html
+│   ├── config.html
+│   ├── logs.html
+│   └── uninstall.html   # 卸载选项页
+└── runtime/             # 运行时（全在这，删掉即彻底卸载）
+    ├── base/            # 解压出来的 MySQL
+    ├── data/            # 数据目录
+    ├── logs/error.log
+    ├── my.ini
+    └── root.pw          # 加密保存的 root 密码
+```
+
+---
+
+## 开发
+
+```powershell
+# 编译
+cargo build -p cezero-plugin-mysql --release
+
+# 测试（17 项，含配置项与密码解析的回归测试）
+cargo test -p cezero-plugin-mysql
+
+# 静态检查
+cargo clippy -p cezero-plugin-mysql --all-targets -- -D warnings
+```
+
+编译产物 `target/release/cezero_plugin_mysql.dll` 改名成 `mysql.dll`
+放进插件目录即可。
+
+**替换 DLL 前必须先停用插件** —— 文件被占用时替换会失败。
+
+---
+
+## 已知限制
+
+- 只适配 8.4。8.0 / 9.x 未测试，配置模板可能不适用。
+- 不支持多实例（一个插件目录只跑一个 mysqld）。
+- 强制改密需要停服一次，期间数据库不可用。
+- 密码加密是机器绑定的，换机器/换用户后旧密码文件解不开，
+  需要用「强制修改密码」重置。

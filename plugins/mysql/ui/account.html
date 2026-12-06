@@ -1,0 +1,333 @@
+<!--
+  MySQL · 账号
+
+  查看初始密码、在线改密、强制改密（忘记密码时）。
+-->
+<style>
+  .ma-card {
+    padding: 18px 20px;
+    border-radius: var(--radius-lg);
+    background: var(--surface-1);
+    border: 1px solid var(--line-1);
+    margin-bottom: 13px;
+  }
+  .ma-title {
+    font-size: 13.5px; font-weight: 640; color: var(--text-1);
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    margin-bottom: 6px;
+  }
+  .ma-desc { font-size: 12px; color: var(--text-4); line-height: 1.65; margin-bottom: 14px; }
+
+  /* 表单行 */
+  .ma-row {
+    display: flex; gap: 10px; align-items: center; flex-wrap: wrap;
+    margin-bottom: 11px;
+  }
+  .ma-label {
+    font-size: 12px; color: var(--text-3);
+    min-width: 84px; flex: 0 0 84px;
+  }
+  .ma-input {
+    flex: 1; min-width: 190px;
+    height: 34px;
+    padding: 0 12px;
+    border-radius: var(--radius-md);
+    background: var(--surface-0, rgba(0,0,0,0.2));
+    border: 1px solid var(--line-2);
+    color: var(--text-1);
+    font-size: 12.5px;
+    font-family: var(--font-mono);
+    outline: none;
+    transition: border-color var(--dur-2);
+  }
+  .ma-input:focus { border-color: var(--brand-500, #6366f1); }
+  .ma-input::placeholder { color: var(--text-4); font-family: inherit; }
+
+  /* 密码显示 */
+  .ma-pw {
+    display: flex; gap: 9px; align-items: center;
+    margin-bottom: 11px;
+  }
+  .ma-pw-val {
+    flex: 1;
+    font-family: var(--font-mono);
+    font-size: 14px;
+    letter-spacing: 0.4px;
+    color: var(--text-1);
+    background: rgba(0,0,0,0.28);
+    border: 1px solid var(--line-2);
+    border-radius: var(--radius-md);
+    padding: 10px 13px;
+    user-select: all;
+    overflow: hidden; text-overflow: ellipsis;
+  }
+  .ma-pw-val.masked { color: var(--text-4); letter-spacing: 2px; }
+
+  /* 提示条 */
+  .ma-warn {
+    display: flex; gap: 9px;
+    padding: 11px 13px;
+    border-radius: var(--radius-md);
+    background: rgba(245,158,11,0.08);
+    border: 1px solid rgba(245,158,11,0.22);
+    font-size: 11.5px; line-height: 1.65; color: #f7c46c;
+    margin-bottom: 13px;
+  }
+  .ma-danger {
+    background: rgba(244,63,94,0.08);
+    border-color: rgba(244,63,94,0.24);
+    color: #fda4af;
+  }
+  .ma-ok {
+    background: rgba(16,185,129,0.08);
+    border-color: rgba(16,185,129,0.24);
+    color: #6ee7b7;
+  }
+  .ma-note { font-size: 11.5px; color: var(--text-4); line-height: 1.65; }
+
+  /* 折叠区 */
+  .ma-fold {
+    margin-top: 4px;
+    padding-top: 13px;
+    border-top: 1px dashed var(--line-1);
+  }
+  .ma-fold-t {
+    font-size: 12px; font-weight: 600; color: var(--rose-400);
+    cursor: pointer; user-select: none;
+    display: inline-flex; align-items: center; gap: 6px;
+  }
+  .ma-fold-t:hover { text-decoration: underline; }
+</style>
+
+<div id="ma-root">
+  <div class="card"><div class="card-title">正在读取…</div></div>
+</div>
+
+<script>
+  const R = root.querySelector('#ma-root');
+  let S = { info: {}, revealed: '' };
+
+  async function load() {
+    try {
+      const r = await action('info');
+      S.info = JSON.parse(r.message || '{}');
+    } catch (_) { S.info = {}; }
+  }
+
+  function render() {
+    const i = S.info;
+    const running = !!i.running;
+    const hasPw = !!i.has_password;
+
+    R.innerHTML = `
+      <!-- 初始密码 -->
+      <div class="ma-card">
+        <div class="ma-title">
+          root 密码
+          ${hasPw
+            ? `<span class="mi-tag ok" style="height:20px">${i.password_forced ? '已修改' : '初始密码已保存'}</span>`
+            : '<span class="mi-tag bad" style="height:20px">未保存</span>'}
+        </div>
+        <div class="ma-desc">
+          初始化时 MySQL 生成的随机密码，已加密保存。换台机器解不开，
+          把 config 目录拷走也拿不到明文。
+        </div>
+        ${
+          hasPw
+            ? `<div class="ma-pw">
+                 <div class="ma-pw-val masked" id="ma-pw">••••••••••••</div>
+                 <button class="btn sm ghost" id="ma-show">显示</button>
+                 <button class="btn sm ghost" id="ma-copy">复制</button>
+               </div>`
+            : `<div class="ma-warn">
+                 <span>⚠</span>
+                 <span>还没有保存的密码。如果忘了密码，用下面的「强制修改密码」重置。</span>
+               </div>`
+        }
+        <div class="ma-note">
+          首次登录建议立刻改掉。用命令行登录：
+          <code style="font-family:var(--font-mono);font-size:11px">
+            mysql -h127.0.0.1 -P${esc(i.port || 3306)} -uroot -p
+          </code>
+        </div>
+      </div>
+
+      <!-- 修改密码 -->
+      <div class="ma-card">
+        <div class="ma-title">修改密码</div>
+        <div class="ma-desc">
+          需要知道当前密码。走 mysql 客户端在线执行 <code>ALTER USER</code>，
+          不会中断已有连接。
+        </div>
+        ${running ? '' : `
+          <div class="ma-warn">
+            <span>⚠</span>
+            <span>MySQL 未运行，无法在线改密。请先在「概览」页启动。</span>
+          </div>`}
+        <div class="ma-row">
+          <span class="ma-label">当前密码</span>
+          <input class="ma-input" id="ma-old" type="password" placeholder="当前 root 密码" autocomplete="off">
+        </div>
+        <div class="ma-row">
+          <span class="ma-label">新密码</span>
+          <input class="ma-input" id="ma-new" type="password" placeholder="新密码" autocomplete="off">
+        </div>
+        <div class="ma-row">
+          <span class="ma-label">确认新密码</span>
+          <input class="ma-input" id="ma-new2" type="password" placeholder="再输一次" autocomplete="off">
+        </div>
+        <div class="ma-row">
+          <button class="btn primary" id="ma-change" ${running ? '' : 'disabled'}>修改密码</button>
+        </div>
+      </div>
+
+      <!-- 强制改密 -->
+      <div class="ma-card">
+        <div class="ma-title">强制修改密码</div>
+        <div class="ma-desc">
+          忘记当前密码时用。会<b>停服一次</b>，以
+          <code>--skip-grant-tables</code> 临时启动实例改完再关掉。
+        </div>
+        <div class="ma-warn ma-danger">
+          <span>⚠</span>
+          <span>
+            强制改密期间 MySQL 会短暂不可用。如果原来在运行，
+            改完会自动重新启动。
+          </span>
+        </div>
+        <div class="ma-row">
+          <span class="ma-label">新密码</span>
+          <input class="ma-input" id="ma-fnew" type="password" placeholder="新密码" autocomplete="off">
+        </div>
+        <div class="ma-row">
+          <span class="ma-label">确认新密码</span>
+          <input class="ma-input" id="ma-fnew2" type="password" placeholder="再输一次" autocomplete="off">
+        </div>
+        <div class="ma-row">
+          <button class="btn danger" id="ma-force">强制修改密码</button>
+        </div>
+      </div>
+    `;
+
+    // 显示 / 复制密码
+    const pwEl = R.querySelector('#ma-pw');
+    R.querySelector('#ma-show')?.addEventListener('click', async () => {
+      if (S.revealed) {
+        // 已显示 → 收起
+        S.revealed = '';
+        pwEl.textContent = '••••••••••••';
+        pwEl.classList.add('masked');
+        R.querySelector('#ma-show').textContent = '显示';
+        return;
+      }
+      const r = await action('reveal_password');
+      if (!r || r.code !== 0) {
+        toast(r?.message || '读取失败', 'err', 3000);
+        return;
+      }
+      S.revealed = r.message;
+      pwEl.textContent = r.message;
+      pwEl.classList.remove('masked');
+      R.querySelector('#ma-show').textContent = '隐藏';
+    });
+    R.querySelector('#ma-copy')?.addEventListener('click', async () => {
+      if (!S.revealed) {
+        const r = await action('reveal_password');
+        if (!r || r.code !== 0) { toast('读取失败', 'err', 3000); return; }
+        S.revealed = r.message;
+      }
+      try {
+        await navigator.clipboard.writeText(S.revealed);
+        toast('已复制到剪贴板', 'ok', 1800);
+      } catch (_) {
+        toast('复制失败，请手动选中', 'warn', 2600);
+      }
+    });
+
+    // 改密
+    R.querySelector('#ma-change').onclick = doChange;
+    R.querySelector('#ma-force').onclick = doForce;
+  }
+
+  /** 两个输入框是否一致且非空 */
+  function checkPair(a, b, label) {
+    const v1 = R.querySelector(a).value;
+    const v2 = R.querySelector(b).value;
+    if (!v1) { toast(`${label}不能为空`, 'warn', 2600); return null; }
+    if (v1 !== v2) { toast('两次输入的密码不一致', 'warn', 2800); return null; }
+    if (v1.length < 6) { toast('密码太短，至少 6 位', 'warn', 2800); return null; }
+    return v1;
+  }
+
+  async function doChange() {
+    const old = R.querySelector('#ma-old').value;
+    if (!old) { toast('请填写当前密码', 'warn', 2600); return; }
+    const nw = checkPair('#ma-new', '#ma-new2', '新密码');
+    if (!nw) return;
+
+    const btn = R.querySelector('#ma-change');
+    btn.disabled = true;
+    btn.textContent = '修改中…';
+    try {
+      // 参数走设置：面板的动作没有请求体
+      await api('/settings', {
+        method: 'POST',
+        body: JSON.stringify({ __old_password: old, __new_password: nw }),
+      });
+      const r = await action('change_password');
+      const ok = r && r.code === 0;
+      toast(r?.message || (ok ? '已修改' : '修改失败'), ok ? 'ok' : 'err', ok ? 3200 : 5500);
+      if (ok) {
+        R.querySelector('#ma-old').value = '';
+        R.querySelector('#ma-new').value = '';
+        R.querySelector('#ma-new2').value = '';
+        await load();
+        render();
+      }
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '修改密码';
+    }
+  }
+
+  async function doForce() {
+    const nw = checkPair('#ma-fnew', '#ma-fnew2', '新密码');
+    if (!nw) return;
+
+    // 用面板的弹窗（不是浏览器 confirm）—— 和面板风格一致，
+    // 而且它是异步的，返回被点按钮的序号。
+    const idx = await window.showMessage({
+      title: '强制修改密码',
+      body:
+        '会先停止 MySQL，以 --skip-grant-tables 模式临时启动，改完再关掉。\n\n' +
+        '期间数据库短暂不可用；如果原来在运行，改完会自动重启。',
+      buttons: ['取消', '继续'],
+      tone: 'warn',
+    });
+    if (idx !== 1) return;
+
+    const btn = R.querySelector('#ma-force');
+    btn.disabled = true;
+    btn.textContent = '处理中（可能需要十几秒）…';
+    try {
+      await api('/settings', {
+        method: 'POST',
+        body: JSON.stringify({ __new_password: nw }),
+      });
+      const r = await action('force_change_password');
+      const good = r && r.code === 0;
+      toast(r?.message || (good ? '已强制修改' : '失败'), good ? 'ok' : 'err', good ? 5000 : 6500);
+      if (good) {
+        R.querySelector('#ma-fnew').value = '';
+        R.querySelector('#ma-fnew2').value = '';
+        await load();
+        render();
+      }
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '强制修改密码';
+    }
+  }
+
+  (async () => { await load(); render(); })();
+</script>

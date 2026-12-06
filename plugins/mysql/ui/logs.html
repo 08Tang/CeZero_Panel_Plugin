@@ -1,0 +1,93 @@
+<!--
+  MySQL · 日志
+
+  读 mysqld 的错误日志。日志文件可能很大，只取末尾若干行。
+-->
+<style>
+  .ml-bar {
+    display: flex; gap: 9px; align-items: center; flex-wrap: wrap;
+    margin-bottom: 13px;
+  }
+  .ml-bar .spacer { flex: 1; }
+  .ml-sel {
+    height: 30px; padding: 0 10px;
+    border-radius: var(--radius-md);
+    background: rgba(0,0,0,0.2);
+    border: 1px solid var(--line-2);
+    color: var(--text-2);
+    font-size: 12px;
+    outline: none;
+  }
+  .ml-out {
+    margin: 0;
+    padding: 14px 16px;
+    border-radius: var(--radius-md);
+    background: rgba(0,0,0,0.32);
+    border: 1px solid var(--line-1);
+    font: 11.5px/1.75 var(--font-mono);
+    color: var(--text-2);
+    white-space: pre-wrap;
+    word-break: break-all;
+    max-height: 62vh;
+    overflow-y: auto;
+    min-height: 200px;
+  }
+  .ml-out:empty::before {
+    content: '（暂无日志）';
+    color: var(--text-4);
+    font-style: italic;
+  }
+  .ml-hint { font-size: 11.5px; color: var(--text-4); line-height: 1.6; margin-top: 10px; }
+</style>
+
+<div class="ml-bar">
+  <button class="btn sm" id="ml-refresh">刷新</button>
+  <select class="ml-sel" id="ml-lines">
+    <option value="100">末 100 行</option>
+    <option value="200" selected>末 200 行</option>
+    <option value="500">末 500 行</option>
+    <option value="2000">末 2000 行</option>
+  </select>
+  <div class="spacer"></div>
+  <button class="btn sm ghost" id="ml-copy">复制</button>
+</div>
+
+<pre class="ml-out" id="ml-out"></pre>
+<div class="ml-hint">
+  日志来自数据目录的 <code>*.err</code> 与 <code>runtime/logs/error.log</code>。
+  初始化失败、启动失败的原因都会写在这里。
+</div>
+
+<script>
+  const out = root.querySelector('#ml-out');
+  const sel = root.querySelector('#ml-lines');
+
+  async function load() {
+    out.textContent = '正在读取…';
+    // 行数通过设置传（动作没有请求体）
+    await api('/settings', {
+      method: 'POST',
+      body: JSON.stringify({ __log_lines: sel.value }),
+    });
+    const r = await action('logs');
+    if (!r || r.code !== 0) {
+      out.textContent = (r && r.message) || '读取日志失败';
+      return;
+    }
+    out.textContent = r.message || '';
+    out.scrollTop = out.scrollHeight;
+  }
+
+  root.querySelector('#ml-refresh').onclick = load;
+  sel.onchange = load;
+  root.querySelector('#ml-copy').onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(out.textContent || '');
+      toast('已复制', 'ok', 1600);
+    } catch (_) {
+      toast('复制失败', 'warn', 2400);
+    }
+  };
+
+  load();
+</script>

@@ -1,0 +1,292 @@
+<!--
+  MySQL · 概览
+
+  显示安装状态、运行状态、端口、版本，以及常用操作的快捷入口。
+-->
+<style>
+  .my-hero {
+    display: flex;
+    align-items: center;
+    gap: 18px;
+    padding: 22px 24px;
+    border-radius: var(--radius-lg);
+    background: linear-gradient(135deg, rgba(0, 117, 143, 0.18), rgba(0, 61, 78, 0.1));
+    border: 1px solid rgba(0, 117, 143, 0.28);
+    margin-bottom: 16px;
+  }
+  .my-hero-ico {
+    width: 62px; height: 62px; flex: 0 0 62px;
+    border-radius: 18px;
+    overflow: hidden;
+    box-shadow: 0 8px 24px rgba(0, 60, 78, 0.45);
+  }
+  .my-hero-ico img,
+  .my-hero-ico svg { width: 100%; height: 100%; display: block; }
+  .my-hero-txt { flex: 1; min-width: 0; }
+  .my-hero-name {
+    font-size: 17px; font-weight: 680; color: var(--text-1);
+    display: flex; align-items: center; gap: 9px; flex-wrap: wrap;
+  }
+  .my-hero-sub { font-size: 12.5px; color: var(--text-3); margin-top: 5px; line-height: 1.6; }
+
+  /* 状态胶囊 */
+  .my-pill {
+    display: inline-flex; align-items: center; gap: 5px;
+    height: 21px; padding: 0 9px;
+    border-radius: 999px;
+    font-size: 11px; font-weight: 600;
+    white-space: nowrap;
+  }
+  .my-pill .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+  .my-pill.on  { background: rgba(16,185,129,0.16); color: var(--emerald-400); }
+  .my-pill.off { background: rgba(148,163,184,0.14); color: var(--text-3); }
+  .my-pill.warn{ background: rgba(245,158,11,0.16); color: var(--amber-400); }
+  .my-pill.err { background: rgba(244,63,94,0.16); color: var(--rose-400); }
+
+  /* 指标格 */
+  .my-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 12px;
+    margin-bottom: 16px;
+  }
+  .my-stat {
+    padding: 14px 16px;
+    border-radius: var(--radius-md);
+    background: var(--surface-1);
+    border: 1px solid var(--line-1);
+  }
+  .my-stat-k { font-size: 11px; color: var(--text-4); margin-bottom: 6px; }
+  .my-stat-v {
+    font-size: 15px; font-weight: 640; color: var(--text-1);
+    font-family: var(--font-mono);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .my-stat-v.small { font-size: 12px; font-weight: 500; }
+
+  /* 快捷操作 */
+  .my-acts { display: flex; gap: 9px; flex-wrap: wrap; }
+
+  /* 未安装时的引导 */
+  .my-empty {
+    text-align: center;
+    padding: 40px 20px;
+  }
+  .my-empty .ico { font-size: 40px; opacity: 0.5; margin-bottom: 14px; }
+  .my-empty .t { font-size: 14px; font-weight: 620; color: var(--text-2); margin-bottom: 7px; }
+  .my-empty .d { font-size: 12.5px; color: var(--text-4); line-height: 1.7; margin-bottom: 18px; }
+</style>
+
+<div id="my-root">
+  <div class="card my-empty" id="my-loading">
+    <div class="t">正在读取 MySQL 状态…</div>
+  </div>
+</div>
+
+<script>
+  const R = root.querySelector('#my-root');
+
+  /** 状态胶囊 HTML */
+  function pill(text, kind) {
+    return `<span class="my-pill ${kind}"><span class="dot"></span>${esc(text)}</span>`;
+  }
+
+  /** 字节数 → 人类可读 */
+  function fmtSize(n) {
+    if (!n) return '—';
+    const u = ['B', 'KB', 'MB', 'GB', 'TB'];
+    let i = 0, v = n;
+    while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+    return v.toFixed(v >= 100 || i === 0 ? 0 : 1) + ' ' + u[i];
+  }
+
+  /** 拉状态并渲染 */
+  async function refresh() {
+    let s;
+    try {
+      const r = await action('info');
+      s = JSON.parse(r.message || '{}');
+    } catch (e) {
+      R.innerHTML = `<div class="card my-empty"><div class="t">读取状态失败</div>
+        <div class="d">${esc(String(e))}</div></div>`;
+      return;
+    }
+
+    // 未安装：引导去安装页
+    if (!s.installed) {
+      R.innerHTML = `
+        <div class="card my-empty">
+          <div class="ico">⬡</div>
+          <div class="t">MySQL 尚未安装</div>
+          <div class="d">
+            这是便携版 MySQL，不写入系统服务。<br>
+            到「安装」页选择 MySQL 压缩包，解压并初始化数据目录即可使用。
+          </div>
+          <button class="btn primary" id="my-go-install">前往安装</button>
+        </div>`;
+      const b = R.querySelector('#my-go-install');
+      if (b) b.onclick = () => {
+        const tab = [...document.querySelectorAll('.plugin-page-tabs button')]
+          .find((x) => /安装/.test(x.textContent));
+        if (tab) tab.click();
+      };
+      return;
+    }
+
+    const running = s.running;
+    const inited = s.initialized;
+    const statusPill = running
+      ? pill('运行中', 'on')
+      : inited ? pill('已停止', 'off') : pill('未初始化', 'warn');
+
+    // 初始化状态单独一条，避免「已停止」让人以为出了故障
+    const initPill = inited
+      ? pill('数据目录已就绪', 'on')
+      : pill('数据目录未初始化', 'warn');
+
+    R.innerHTML = `
+      <div class="my-hero">
+        <div class="my-hero-ico">
+          <!--
+            内联 SVG，不用 <img src>。
+            原因：插件静态资源路由 /api/plugins/<id>/ui/* 需要
+            Authorization 头，而 <img> 标签不会带 token，必然 401。
+            内联就没有这个限制，也不用多一次请求。
+          -->
+          <svg viewBox="0 0 64 64" role="img" aria-label="MySQL">
+            <defs>
+              <linearGradient id="myBg" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#14bccf"/>
+                <stop offset="45%" stop-color="#00758f"/>
+                <stop offset="100%" stop-color="#00394a"/>
+              </linearGradient>
+              <linearGradient id="myBody" x1="0.75" y1="0.05" x2="0.3" y2="0.95">
+                <stop offset="0%" stop-color="#ffffff"/>
+                <stop offset="38%" stop-color="#f0fbfe"/>
+                <stop offset="100%" stop-color="#a9dcea"/>
+              </linearGradient>
+              <linearGradient id="myFin" x1="0.2" y1="0" x2="0.9" y2="1">
+                <stop offset="0%" stop-color="#e2f7fc"/>
+                <stop offset="100%" stop-color="#6fb8cc"/>
+              </linearGradient>
+              <linearGradient id="myWave" x1="0" y1="0" x2="1" y2="0">
+                <stop offset="0%" stop-color="#8ceaf6" stop-opacity="0"/>
+                <stop offset="28%" stop-color="#b8f3fa" stop-opacity="0.92"/>
+                <stop offset="70%" stop-color="#63d3e6" stop-opacity="0.5"/>
+                <stop offset="100%" stop-color="#2ba7c2" stop-opacity="0"/>
+              </linearGradient>
+              <linearGradient id="myGloss" x1="0" y1="0" x2="0.45" y2="1">
+                <stop offset="0%" stop-color="#ffffff" stop-opacity="0.28"/>
+                <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+              </linearGradient>
+            </defs>
+            <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#myBg)"/>
+            <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#myGloss)"/>
+            <path d="M5.5 46.5c4.6-2.2 8.3-2.2 12.9 0s8.3 2.2 12.9 0 8.3-2.2 12.9 0 7.6 2 12.3.7"
+                  fill="none" stroke="url(#myWave)" stroke-width="2.2" stroke-linecap="round"/>
+            <path d="M8.5 52.2c3.7-1.7 6.7-1.7 10.4 0s6.7 1.7 10.4 0 6.7-1.7 10.4 0 6 1.5 9.8.6"
+                  fill="none" stroke="url(#myWave)" stroke-width="1.5" stroke-linecap="round" opacity="0.5"/>
+            <path d="M55.2 15.1C48.2 9.9 38.6 10.6 31.1 16.4C23.6 22.2 19.4 31.4 19.1 40.9C19 42.3 18.7 43.6 18.2 44.8C21.9 43.3 25.2 40.9 27.8 37.9C34.1 30.6 42.2 24.8 51.4 21.1C53 20.4 54.4 19.6 55.6 18.5C56.1 17.5 55.9 16.2 55.2 15.1z"
+                  fill="url(#myBody)"/>
+            <path d="M36.2 16.9C37.1 12.6 39.6 8.7 43.2 6.2C42 10.1 41.9 14.3 43.1 18.2C44.1 21.5 45.9 24.5 48.2 27C44 26.2 40.2 24.1 37.5 20.9C36.5 19.7 36.1 18.3 36.2 16.9z"
+                  fill="url(#myFin)"/>
+            <path d="M33.8 32.6C36.5 33.6 38.8 35.4 40.4 37.8C41.7 39.7 42.4 41.9 42.4 44.1C39.4 42.6 36.9 40.2 35.4 37.2C34.5 35.7 34 34.1 33.8 32.6z"
+                  fill="url(#myFin)" opacity="0.95"/>
+            <path d="M19.4 42.1C15.9 40.9 12.4 40.6 9 41.2C10.9 43.4 12.1 46 12.5 48.9C10.3 48.4 8 48.5 5.9 49.2C9.6 51.4 14 51.8 18.1 50.3C19.6 49.7 20.6 48.6 21.1 47.2C21.5 45.6 20.9 43.7 19.4 42.1z"
+                  fill="url(#myFin)"/>
+            <ellipse cx="50.4" cy="17.4" rx="1.45" ry="1.65" fill="#04303b" transform="rotate(-22 50.4 17.4)"/>
+            <circle cx="49.9" cy="16.8" r="0.48" fill="#ffffff" opacity="0.95"/>
+            <path d="M55.4 18.6c-1.7.9-3.6 1.4-5.5 1.4" fill="none" stroke="#07414f"
+                  stroke-width="1.05" stroke-linecap="round" opacity="0.5"/>
+            <circle cx="25.6" cy="36.4" r="1.15" fill="#ffffff" opacity="0.68"/>
+            <circle cx="21.8" cy="40.6" r="0.8" fill="#ffffff" opacity="0.48"/>
+            <circle cx="29.4" cy="41.2" r="0.6" fill="#ffffff" opacity="0.42"/>
+          </svg>
+        </div>
+        <div class="my-hero-txt">
+          <div class="my-hero-name">
+            MySQL ${s.version ? 'v' + esc(s.version) : ''}
+            ${statusPill}
+            ${initPill}
+          </div>
+          <div class="my-hero-sub">
+            便携版，不注册系统服务。数据目录在插件自己的 runtime/ 下，删插件目录即彻底卸载。
+          </div>
+        </div>
+      </div>
+
+      <div class="my-grid">
+        <div class="my-stat">
+          <div class="my-stat-k">端口</div>
+          <div class="my-stat-v">${esc(s.port)}${s.listening ? ' · 监听中' : ''}</div>
+        </div>
+        <div class="my-stat">
+          <div class="my-stat-k">进程 PID</div>
+          <div class="my-stat-v">${s.pid || '—'}</div>
+        </div>
+        <div class="my-stat">
+          <div class="my-stat-k">数据目录占用</div>
+          <div class="my-stat-v">${fmtSize(s.data_size)}</div>
+        </div>
+        <div class="my-stat">
+          <div class="my-stat-k">管理器版本</div>
+          <div class="my-stat-v">${esc(s.manager_version)}<span style="font-size:10px;color:var(--text-4)"> / 支持 ${esc(s.supported)}</span></div>
+        </div>
+        <div class="my-stat">
+          <div class="my-stat-k">root 密码</div>
+          <div class="my-stat-v small">${
+            s.has_password
+              ? (s.password_forced ? '已修改（已加密保存）' : '初始密码已保存')
+              : '<span style="color:var(--amber-400)">未保存</span>'
+          }</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title" style="margin-bottom:13px">快捷操作</div>
+        <div class="my-acts">
+          ${
+            running
+              ? '<button class="btn" id="my-stop">停止</button><button class="btn" id="my-restart">重启</button>'
+              : `<button class="btn primary" id="my-start" ${inited ? '' : 'disabled title="请先初始化数据目录"'}>启动</button>`
+          }
+          <button class="btn ghost" id="my-refresh">刷新状态</button>
+          <button class="btn ghost" id="my-logs">查看日志</button>
+        </div>
+        ${inited ? '' : `
+          <div style="margin-top:13px;padding:11px 13px;border-radius:var(--radius-md);
+                      background:rgba(245,158,11,0.08);border:1px solid rgba(245,158,11,0.2);
+                      font-size:12px;color:#f7c46c;line-height:1.65">
+            数据目录还没初始化。到「安装」页点「初始化数据目录」，
+            MySQL 会生成系统库并给出一个随机 root 密码。
+          </div>`}
+      </div>
+    `;
+
+    const bind = (id, fn) => {
+      const n = R.querySelector('#' + id);
+      if (n) n.onclick = fn;
+    };
+
+    bind('my-refresh', () => refresh());
+    bind('my-start', async () => { await run('start'); });
+    bind('my-stop', async () => { await run('stop'); });
+    bind('my-restart', async () => { await run('restart'); });
+    bind('my-logs', () => {
+      const tab = [...document.querySelectorAll('.plugin-page-tabs button')]
+        .find((x) => /日志/.test(x.textContent));
+      if (tab) tab.click();
+    });
+  }
+
+  /** 调动作 + 提示 + 刷新 */
+  async function run(name) {
+    toast('正在执行…', 'info', 1500);
+    const r = await action(name);
+    const ok = r && r.code === 0;
+    if (r && r.message) toast(r.message, ok ? 'ok' : 'err', ok ? 2600 : 4500);
+    await refresh();
+  }
+
+  refresh();
+</script>

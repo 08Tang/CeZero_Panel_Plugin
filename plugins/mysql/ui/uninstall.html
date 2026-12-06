@@ -1,0 +1,168 @@
+<!--
+  MySQL · 卸载页面
+
+  面板点「卸载」时内联渲染这一页（不套 iframe）。
+
+  职责划分：
+    - 本页面：让用户确认要清理什么，把两个参数交给面板
+    - 面板：停用插件（释放 dll）、删文件、删配置
+
+  为什么删文件不在这里做：这段代码跑在 mysql.dll 里，
+  而 dll 在停用前一直被占用，删自己的目录必然失败。
+-->
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<style>
+  .mu-lead {
+    font-size: 12.5px;
+    line-height: 1.7;
+    color: var(--text-2);
+    margin-bottom: 16px;
+  }
+  .mu-lead b { color: var(--text-1); font-weight: 620; }
+
+  .mu-warn {
+    display: flex;
+    gap: 9px;
+    padding: 11px 13px;
+    margin-bottom: 16px;
+    border-radius: var(--radius-md);
+    background: rgba(244, 63, 94, 0.09);
+    border: 1px solid rgba(244, 63, 94, 0.26);
+    font-size: 12px;
+    line-height: 1.6;
+    color: #fda4af;
+  }
+  .mu-warn .ico { flex: 0 0 auto; font-size: 13px; line-height: 1.4; }
+
+  .mu-group {
+    border: 1px solid var(--line-1);
+    border-radius: var(--radius-md);
+    overflow: hidden;
+    margin-bottom: 12px;
+  }
+  .mu-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 11px;
+    padding: 13px 14px;
+    cursor: pointer;
+    transition: background var(--dur-1);
+  }
+  .mu-row .mu-check { margin-top: 2px; }
+  .mu-row + .mu-row { border-top: 1px solid var(--line-1); }
+  .mu-row:hover { background: var(--surface-1); }
+  .mu-row-txt { flex: 1; min-width: 0; }
+  .mu-row-title { font-size: 12.5px; font-weight: 600; color: var(--text-1); }
+  .mu-row-sub {
+    font-size: 11.5px;
+    color: var(--text-3);
+    margin-top: 3px;
+    line-height: 1.55;
+  }
+  .mu-check {
+    width: 17px;
+    height: 17px;
+    flex: 0 0 17px;
+    accent-color: var(--accent, #6366f1);
+    cursor: pointer;
+  }
+
+  .mu-foot-note {
+    font-size: 11.5px;
+    color: var(--text-4);
+    line-height: 1.6;
+  }
+  .mu-foot-note code {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-3);
+  }
+</style>
+</head>
+<body>
+
+<div class="mu-lead">
+  即将卸载 <b>MySQL 插件</b>。请选择要一并清理的内容。
+</div>
+
+<div class="mu-warn">
+  <div class="ico">⚠</div>
+  <div>
+    如果 MySQL 正在运行会先<b>停止 mysqld</b>（否则进程占用文件删不掉）。
+    <b>数据库里的数据会随 runtime/ 一起消失。</b>
+  </div>
+</div>
+
+<div class="mu-group">
+  <label class="mu-row">
+    <input type="checkbox" class="mu-check" id="mu-config" checked>
+    <div class="mu-row-txt">
+      <div class="mu-row-title">删除插件配置</div>
+      <div class="mu-row-sub">
+        清除端口、管理器版本等设置项，以及加密保存的 root 密码。
+        取消勾选则<b>什么都不删</b>，只停用插件。
+      </div>
+    </div>
+  </label>
+
+  <label class="mu-row">
+    <input type="checkbox" class="mu-check" id="mu-dir" checked>
+    <div class="mu-row-txt">
+      <div class="mu-row-title">删除整个插件目录</div>
+      <div class="mu-row-sub">
+        包含解压出来的 MySQL、<b>数据目录</b>、配置和日志。
+        取消勾选则只删 <b>mysql.dll</b> 和 <b>plugin.toml</b>，
+        保留 runtime/ 里的数据库文件。
+      </div>
+    </div>
+  </label>
+</div>
+
+<div class="mu-foot-note">
+  只想清掉数据、保留插件本身，请到「配置」页用
+  <code>删除 runtime/</code>，那个不动插件文件。
+</div>
+
+<script>
+  // 面板注入时提供：root / esc / toast
+  //
+  // 面板怎么拿到用户的选择？
+  //   约定：把结果写进 `root.dataset.uninstallOpts`（JSON 字符串），
+  //   面板点「确认卸载」时读它。这样插件页面不需要自己放按钮，
+  //   弹窗底部的按钮由面板统一管，视觉才一致。
+  //
+  // 两个参数：
+  //   remove_config  是否删配置（false = 只停用，什么都不删）
+  //   remove_dir     是否删整个插件目录（false = 只删 dll + toml）
+  //
+  // 注意：这里**不**执行删除。插件跑在 dll 里，自己删不掉自己；
+  // 而且顺序必须是「面板先停用（释放 dll）→ 再删文件」。
+
+  const cfg = root.querySelector('#mu-config');
+  const dir = root.querySelector('#mu-dir');
+
+  function sync() {
+    // 不删配置 = 只停用，此时删目录没有意义，禁用掉避免矛盾组合
+    const canDir = cfg.checked;
+    dir.disabled = !canDir;
+    if (!canDir) dir.checked = false;
+    const row = dir.closest('.mu-row');
+    row.style.opacity = canDir ? '1' : '0.45';
+    row.style.cursor = canDir ? 'pointer' : 'not-allowed';
+
+    // 写回给面板
+    root.dataset.uninstallOpts = JSON.stringify({
+      remove_config: cfg.checked,
+      remove_dir: dir.checked,
+    });
+  }
+  cfg.addEventListener('change', sync);
+  dir.addEventListener('change', sync);
+  sync();
+</script>
+
+</body>
+</html>

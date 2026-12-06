@@ -1,0 +1,187 @@
+id = "mysql"
+name = "MySQL"
+description = "便携版 MySQL 数据库。安装、初始化、启停与账号管理，不写入系统服务。"
+version = "0.1.1"
+api_version = "2"
+author = "TKexig"
+category = "数据库"
+order = 30
+default_enabled = false
+icon = "@mysql/ui/mysql.svg"
+accent = "#00758f"
+tags = ["Database"]
+
+[lib]
+file = "mysql"
+entry = "cezero_plugin_entry"
+auto_start = false
+
+# ---------------------------------------------------------------- 界面
+#
+# mode = "inline"：面板把页面注入自己的 DOM（不套 iframe），
+# 字体、间距、主题变量天然一致。
+[ui]
+mode = "inline"
+
+# 卸载页：让用户选要清理什么，回传两个参数给面板。
+uninstall = "ui/uninstall.html"
+
+[[ui.pages]]
+id = "overview"
+title = "概览"
+file = "ui/overview.html"
+
+[[ui.pages]]
+id = "install"
+title = "安装"
+file = "ui/install.html"
+
+[[ui.pages]]
+id = "account"
+title = "账号"
+file = "ui/account.html"
+
+[[ui.pages]]
+id = "config"
+title = "配置"
+file = "ui/config.html"
+
+[[ui.pages]]
+id = "logs"
+title = "日志"
+file = "ui/logs.html"
+
+[[menu]]
+id = "mysql"
+title = "MySQL"
+
+# ---------------------------------------------------------------- 服务
+#
+# health = "port"：面板通过探测端口判断运行状态。
+# 默认端口 3306，用户可以在「配置」页改。
+[service]
+health = "port"
+default_port = 3306
+
+# ---------------------------------------------------------------- 动作
+#
+# 面板按 id 精确匹配调用，没有请求体 ——
+# 需要参数时页面先 POST /settings 写入临时键，再调动作。
+
+[[actions]]
+id = "install"
+title = "安装 MySQL"
+kind = "custom"
+style = "primary"
+
+[[actions]]
+id = "initialize"
+title = "初始化数据目录"
+kind = "custom"
+
+[[actions]]
+id = "start"
+title = "启动"
+kind = "start"
+
+[[actions]]
+id = "stop"
+title = "停止"
+kind = "stop"
+
+[[actions]]
+id = "restart"
+title = "重启"
+kind = "restart"
+
+[[actions]]
+id = "info"
+title = "查询状态"
+kind = "custom"
+
+[[actions]]
+id = "probe"
+title = "探测版本与包"
+kind = "custom"
+
+[[actions]]
+id = "set_port"
+title = "设置端口"
+kind = "custom"
+
+[[actions]]
+id = "change_password"
+title = "修改密码"
+kind = "custom"
+
+[[actions]]
+id = "force_change_password"
+title = "强制修改密码"
+kind = "custom"
+
+[[actions]]
+id = "reveal_password"
+title = "查看初始密码"
+kind = "custom"
+
+[[actions]]
+id = "logs"
+title = "读取日志"
+kind = "custom"
+
+[[actions]]
+id = "uninstall_runtime"
+title = "删除运行时"
+kind = "custom"
+style = "danger"
+
+# ---------------------------------------------------------------- 生命周期
+#
+# 停用插件前先把 mysqld 停掉：面板随后要卸载 mysql.dll，
+# 而 mysqld.exe 是插件拉起的子进程，不停会一直占着 3306 端口。
+[lifecycle]
+on_enable = "before_enable"
+on_disable = "before_disable"
+
+[[actions]]
+id = "before_enable"
+title = "启用前检查"
+kind = "custom"
+
+[[actions]]
+id = "before_disable"
+title = "停用前收尾"
+kind = "custom"
+
+# ---------------------------------------------------------------- 设置
+#
+# 这里只放用户可见的常规设置。内部状态（安装路径、初始密码、
+# 版本信息等）由插件自己 set_setting 写入，不在这里声明。
+
+[[settings]]
+key = "port"
+label = "端口"
+kind = "number"
+default = 3306
+min = 1
+max = 65535
+help = "MySQL 监听端口。改完需要重启才生效。"
+requires_restart = true
+
+[[settings]]
+key = "manager_version"
+label = "管理器版本"
+kind = "select"
+default = "auto"
+options = [
+  { value = "auto", label = "自动选择（按安装包判定）" },
+  { value = "8.4", label = "MySQL 8.4.x" },
+]
+help = "不同版本的配置项不同。选「自动选择」时按压缩包里的版本号判定。"
+
+[[settings]]
+key = "keep_running_on_exit"
+label = "面板退出后继续运行"
+kind = "bool"
+default = false
+help = "关闭面板时不停掉 mysqld。"

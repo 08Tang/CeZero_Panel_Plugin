@@ -9,6 +9,7 @@ resolver = "2"
 members = [
     "crates/cezero-plugin-abi",
     "examples/plugin-demo",
+    "plugins/mysql",
 ]
 
 [workspace.package]
