@@ -157,6 +157,29 @@ fn get_setting(key: &str) -> Option<String> {
     String::from_utf8(buf).ok()
 }
 
+/// 读取布尔设置。
+///
+/// **别用 `get_setting(k) == Some("1")` 判断布尔值。**
+///
+/// 面板把设置存成 JSON，bool 经 `to_string()` 传给插件时是 `"true"` /
+/// `"false"`，不是 `"1"` / `"0"`。只有插件自己用 `set_setting` 写的值
+/// 才可能是 `"1"`。
+///
+/// 这就是「禁止关闭插件」一开始不生效的原因：设置页把 `lock_disable`
+/// 存成 JSON `true`，插件读到的字符串是 `"true"`，而代码拿它跟 `"1"`
+/// 比，永远不相等，于是钩子一直放行。
+///
+/// 所以这里两种写法都认：`1` / `true` / `on` / `yes` 都算真。
+fn get_bool(key: &str) -> bool {
+    match get_setting(key) {
+        Some(v) => matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "on" | "yes"
+        ),
+        None => false,
+    }
+}
+
 /* ------------------------------ ABI 回调 ------------------------------ */
 
 /// 初始化：宿主在启用插件、加载 DLL 后立即调用一次。
@@ -456,7 +479,7 @@ unsafe extern "C" fn demo_action(action: Str) -> Outcome {
         // 页面上的「禁止关闭插件」按钮会把 lock_disable 设成 1，
         // 之后停用请求就会被这里拦下来。
         "before_disable" => {
-            let locked = get_setting("lock_disable").as_deref() == Some("1");
+            let locked = get_bool("lock_disable");
             if locked {
                 log("warn", "停用被拒绝：用户开启了「禁止关闭插件」");
                 Outcome::err(
@@ -476,7 +499,7 @@ unsafe extern "C" fn demo_action(action: Str) -> Outcome {
 
         // 切换「禁止关闭」开关（给页面按钮用）
         "toggle_lock" => {
-            let next = get_setting("lock_disable").as_deref() != Some("1");
+            let next = !get_bool("lock_disable");
             if set_setting("lock_disable", if next { "1" } else { "0" }) {
                 log(
                     "info",
