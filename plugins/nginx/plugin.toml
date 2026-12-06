@@ -22,7 +22,7 @@ id = "nginx"
 name = "Nginx"
 name_en = "Nginx Web Server"
 description = "高性能 HTTP 与反向代理服务器，用于托管站点与负载均衡。"
-version = "1.3.0"
+version = "1.3.1"
 api_version = "2"
 author = "TKexig"
 homepage = "https://nginx.org"
@@ -256,5 +256,31 @@ style = "neutral"
 [[actions]]
 id = "sites_read_file"
 title = "读取文件内容"
+kind = "custom"
+style = "neutral"
+
+# ---------------------------------------------------------------- 生命周期钩子
+#
+# 面板启用 / 停用插件前先执行这里的动作，插件可以拒绝（返回非 Ok）。
+#
+# 停用方向：Nginx 在跑就先停掉 —— 停用会让面板卸载 nginx.dll，
+# 而 nginx.exe 是插件拉起的子进程，不停掉会一直占着端口。
+#
+# 启用方向：首次启用时插件还没加载，面板调不到动作，这一项必然跳过；
+# 只有已加载状态下重复启用才会执行。这里故意不做任何操作 ——
+# 启用插件不该顺手拉起 Nginx，那是「自动启动」开关的职责。
+[lifecycle]
+on_enable = "before_enable"
+on_disable = "before_disable"
+
+[[actions]]
+id = "before_enable"
+title = "启用前准备"
+kind = "custom"
+style = "neutral"
+
+[[actions]]
+id = "before_disable"
+title = "停用前收尾"
 kind = "custom"
 style = "neutral"

@@ -1626,6 +1626,36 @@ fn dispatch_action(id: &str) -> Outcome {
         "sites_init" => sites::action_init(),
         "sites_read_file" => sites::action_read_file(),
 
+        // 生命周期钩子：面板停用插件前调用。
+        //
+        // Nginx 在跑就先停掉 —— 停用插件会让面板卸载 nginx.dll，
+        // 而 nginx.exe 是插件拉起的子进程，不停掉会一直占着端口。
+        //
+        // 注意这里**不返回拒绝**：停用 Nginx 插件本来就意味着
+        // 「不要这个 Web 服务了」，拦住它没有意义。
+        "before_disable" => {
+            let pids = nginx_pids();
+            if pids.is_empty() {
+                return Outcome::ok_msg("Nginx 未在运行，无需停止");
+            }
+            log("info", "停用插件前先停止 Nginx");
+            let o = do_stop();
+            if o.code == Code::Ok as i32 {
+                Outcome::ok_msg("已停止 Nginx")
+            } else {
+                // 停不掉也放行：拒绝停用会让用户卡在「想禁用但禁用不了」，
+                // 比留个残留进程更糟
+                Outcome::ok_msg("Nginx 停止失败，但仍继续停用插件")
+            }
+        }
+
+        // 生命周期钩子：面板启用插件前调用。
+        //
+        // 首次启用时插件还没加载，面板根本调不到这里（DLL 不在内存里）。
+        // 只有「已加载状态下重复启用」才会走到。这里什么都不做 ——
+        // 启用插件不该顺手把 Nginx 拉起来，那是「自动启动」开关的职责。
+        "before_enable" => Outcome::ok_msg("Nginx 插件已就绪"),
+
         // 保存一个开关（自动启动 / 随面板退出）。
         //
         // 参数走 `__opt` / `__val`：页面先 POST /settings 写入这两个键，
