@@ -1,0 +1,166 @@
+<!--
+  Nginx · 卸载页面
+
+  面板点「卸载」时会把这一页内联渲染到弹窗里（不套 iframe）。
+
+  职责划分：
+    - 本页面：让用户确认要清理什么，把两个参数交给面板
+    - 面板：停用插件（释放 dll）、删文件、删配置
+
+  为什么删文件不在这里做：这段代码跑在 nginx.dll 里，
+  而 dll 在停用前一直被占用，删自己的目录必然失败。
+-->
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<style>
+  .ngu-lead {
+    font-size: 12.5px;
+    line-height: 1.7;
+    color: var(--text-2);
+    margin-bottom: 16px;
+  }
+  .ngu-lead b { color: var(--text-1); font-weight: 620; }
+
+  .ngu-warn {
+    display: flex;
+    gap: 9px;
+    padding: 11px 13px;
+    margin-bottom: 16px;
+    border-radius: var(--radius-md);
+    background: rgba(245, 158, 11, 0.09);
+    border: 1px solid rgba(245, 158, 11, 0.24);
+    font-size: 12px;
+    line-height: 1.6;
+    color: #f7c46c;
+  }
+  .ngu-warn .ico { flex: 0 0 auto; font-size: 13px; line-height: 1.4; }
+
+  .ngu-group {
+    border: 1px solid var(--line-1);
+    border-radius: var(--radius-md);
+    overflow: hidden;
+    margin-bottom: 12px;
+  }
+  .ngu-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 11px;
+    padding: 13px 14px;
+    cursor: pointer;
+    transition: background var(--dur-1);
+  }
+  /* 勾选框垂直对齐到标题那一行，而不是整块的中心 */
+  .ngu-row .ngu-check { margin-top: 2px; }
+  .ngu-row + .ngu-row { border-top: 1px solid var(--line-1); }
+  .ngu-row:hover { background: var(--surface-1); }
+  .ngu-row-txt { flex: 1; min-width: 0; }
+  .ngu-row-title { font-size: 12.5px; font-weight: 600; color: var(--text-1); }
+  .ngu-row-sub {
+    font-size: 11.5px;
+    color: var(--text-3);
+    margin-top: 3px;
+    line-height: 1.55;
+  }
+
+  /* 复选框：用面板的强调色，和开关视觉统一 */
+  .ngu-check {
+    width: 17px;
+    height: 17px;
+    flex: 0 0 17px;
+    accent-color: var(--accent, #6366f1);
+    cursor: pointer;
+  }
+
+  .ngu-foot-note {
+    font-size: 11.5px;
+    color: var(--text-4);
+    line-height: 1.6;
+  }
+</style>
+</head>
+<body>
+
+<div class="ngu-lead">
+  即将卸载 <b>Nginx 插件</b>。请选择要一并清理的内容。
+</div>
+
+<div class="ngu-warn">
+  <div class="ico">⚠</div>
+  <div>
+    卸载会先<b>停止 Nginx</b>（否则 nginx.exe 占用文件，删不掉）。
+    如果有网站在运行，它们会立刻下线。
+  </div>
+</div>
+
+<div class="ngu-group">
+  <label class="ngu-row">
+    <input type="checkbox" class="ngu-check" id="ngu-config" checked>
+    <div class="ngu-row-txt">
+      <div class="ngu-row-title">删除插件配置</div>
+      <div class="ngu-row-sub">
+        清除「自动启动」「随面板退出」等设置项。
+        取消勾选则<b>什么都不删</b>，只停用插件，以后装回来设置还在。
+      </div>
+    </div>
+  </label>
+
+  <label class="ngu-row">
+    <input type="checkbox" class="ngu-check" id="ngu-dir" checked>
+    <div class="ngu-row-txt">
+      <div class="ngu-row-title">删除整个插件目录</div>
+      <div class="ngu-row-sub">
+        包含已安装的 Nginx、站点配置、证书和日志。
+        取消勾选则只删 <b>nginx.dll</b> 和 <b>plugin.toml</b>，
+        保留 runtime 目录，方便之后重装恢复。
+      </div>
+    </div>
+  </label>
+</div>
+
+<div class="ngu-foot-note">
+  站点文件在面板的 <b>www/</b> 目录下，不属于插件，卸载不会动它们。
+</div>
+
+<script>
+  // 面板注入时提供：host / root / el / esc / toast
+  //
+  // 面板怎么拿到用户的选择？
+  //   约定：把结果写进 `root.dataset.uninstallOpts`（JSON 字符串），
+  //   面板点「确认卸载」时读它。这样插件页面不需要自己放按钮，
+  //   弹窗底部的按钮由面板统一管，视觉才一致。
+  //
+  // 两个参数：
+  //   remove_config  是否删配置（false = 只停用，什么都不删）
+  //   remove_dir     是否删整个插件目录（false = 只删 dll + toml）
+  //
+  // 注意：这里**不**执行删除。插件跑在 dll 里，自己删不掉自己；
+  // 而且顺序必须是「面板先停用（释放 dll）→ 再删文件」，
+  // 所以只回传选择，删的动作交给面板。
+
+  const cfg = root.querySelector('#ngu-config');
+  const dir = root.querySelector('#ngu-dir');
+
+  function sync() {
+    // 不删配置 = 只停用，此时删目录没有意义，禁用掉避免矛盾组合
+    const canDir = cfg.checked;
+    dir.disabled = !canDir;
+    if (!canDir) dir.checked = false;
+    const row = dir.closest('.ngu-row');
+    row.style.opacity = canDir ? '1' : '0.45';
+    row.style.cursor = canDir ? 'pointer' : 'not-allowed';
+
+    // 写回给面板
+    root.dataset.uninstallOpts = JSON.stringify({
+      remove_config: cfg.checked,
+      remove_dir: dir.checked,
+    });
+  }
+  cfg.addEventListener('change', sync);
+  dir.addEventListener('change', sync);
+  sync();
+</script>
+
+</body>
+</html>

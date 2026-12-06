@@ -50,6 +50,13 @@ auto_start = false
 [ui]
 mode = "inline"
 
+# 卸载页面：面板点「卸载」时内联渲染这一页（不套 iframe），
+# 由插件展示要清理什么、让用户勾选，再把两个参数交给面板。
+#
+# 删文件由面板做，不是插件 —— 这段代码跑在 nginx.dll 里，
+# dll 在停用前一直被占用，删自己的目录必然失败。
+uninstall = "ui/uninstall.html"
+
 [[ui.pages]]
 id = "overview"
 title = "概览"
