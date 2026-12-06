@@ -1,7 +1,7 @@
 id = "mysql"
 name = "MySQL"
 description = "便携版 MySQL 数据库。安装、初始化、启停与账号管理，不写入系统服务。"
-version = "0.1.7"
+version = "0.1.8"
 api_version = "2"
 author = "TKexig"
 category = "数据库"

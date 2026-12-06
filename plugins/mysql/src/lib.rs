@@ -658,6 +658,14 @@ unsafe extern "C" fn mysql_on_dialog_result(
                 return Outcome::err(Code::InvalidArg, "路径为空");
             }
             set_setting("__zip", &p);
+            // 每次选完都递增序号。页面靠它判断「这次选择已经有结果了」——
+            // 比对比路径可靠：用户重新选同一个文件时路径不变，
+            // 只比路径会永远等不到。
+            let seq = get_setting("__zip_seq")
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                .unwrap_or(0)
+                .saturating_add(1);
+            set_setting("__zip_seq", &seq.to_string());
             let ver = zip::peek_version(Path::new(&p)).unwrap_or_default();
             logger("info", &format!("请求 #{request_id} 选中 {p} (版本 {ver})"));
             Outcome::ok_owned(p)
@@ -1165,6 +1173,14 @@ fn do_probe() -> Outcome {
         .map(|s| s.trim().to_string())
         .unwrap_or_default();
     parts.push(format!("\"local_zip\":\"{}\"", json_escape(&local)));
+
+    // 选择序号：每次 on_dialog_result 成功都会 +1。
+    // 页面用它判断「这次文件选择是否已经有结果」—— 只比路径的话，
+    // 用户重新选同一个文件时会永远等不到。
+    let seq = get_setting("__zip_seq")
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .unwrap_or(0);
+    parts.push(format!("\"zip_seq\":{seq}"));
 
     // 自动模式能不能装。
     //

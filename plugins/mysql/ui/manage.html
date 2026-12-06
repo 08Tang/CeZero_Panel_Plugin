@@ -487,15 +487,35 @@
       const pickBtn = $('mm-pick');
       if (pickBtn) {
         pickBtn.onclick = async () => {
-          toast('请在弹出的窗口中选择 MySQL 压缩包…', 'info', 3000);
-          const r = await action('pick_zip');
-          if (r && r.code !== 0) {
-            toast(r.message || '选择失败', 'err', 4000);
-            return;
+          const old = pickBtn.textContent;
+          pickBtn.disabled = true;
+          pickBtn.textContent = '选择中…';
+          try {
+            toast('请在弹出的窗口中选择 MySQL 压缩包…', 'info', 3000);
+            const r = await action('pick_zip');
+            if (!r || r.code !== 0) {
+              toast((r && r.message) || '选择失败', 'err', 4000);
+              return;
+            }
+
+            // pick_zip 是**异步**的：它只返回一个 request id，
+            // 真正的路径要等用户在系统对话框里选完，由宿主通过
+            // on_dialog_result 回调写进 __zip。
+            //
+            // 所以不能像以前那样固定 sleep 700ms 再取数 —— 用户选文件
+            // 快慢完全不可控，慢一点就取到空值，页面显示「尚未选择」，
+            // 必须刷新才正常。改成轮询等路径出现。
+            const got = await waitForPickedZip();
+            if (!got) {
+              toast('没有等到选择结果，请重试', 'warn', 3500);
+              return;
+            }
+            await load();
+            render();
+          } finally {
+            pickBtn.disabled = false;
+            pickBtn.textContent = old;
           }
-          await new Promise((res) => setTimeout(res, 700));
-          await load();
-          render();
         };
       }
 
@@ -543,9 +563,40 @@
       }
     }
 
+    /**
+     * 等用户选完文件。
+     *
+     * `pick_zip` 只负责把系统对话框弹出来并返回 request id，路径要等
+     * 用户选完、宿主回调 `on_dialog_result` 之后才写进设置。这中间
+     * 可能几秒也可能几十秒，没有事件可监听，只能轮询。
+     *
+     * 轮询 `zip_seq` 而不是 `local_zip`：用户重新选同一个文件时路径
+     * 不变，只比路径会永远等不到；序号每次都 +1，不会漏。
+     *
+     * 最多等 120 秒 —— 等不到只是提示重试，不会卡住什么。
+     */
+    async function waitForPickedZip() {
+      const before = Number(S.probe.zip_seq || 0);
+      const deadline = Date.now() + 120000;
+      while (Date.now() < deadline) {
+        await new Promise((res) => setTimeout(res, 400));
+        let d;
+        try {
+          const r = await action('probe');
+          d = JSON.parse((r && r.message) || '{}');
+        } catch (_) {
+          continue;
+        }
+        if (Number(d.zip_seq || 0) > before) {
+          S.probe = d;
+          return true;
+        }
+      }
+      return false;
+    }
+
     /** 解压安装 / 重新解压。 */
-    async function doInstall(btn, label) {
-      const bar = $('mm-bar-1') || $('mm-bar-2');
+    async function doInstall(btn, label) {      const bar = $('mm-bar-1') || $('mm-bar-2');
       if (bar) bar.classList.add('on');
       const old = btn.textContent;
       btn.disabled = true;
