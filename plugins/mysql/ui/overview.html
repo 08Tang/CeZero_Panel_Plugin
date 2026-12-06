@@ -79,17 +79,7 @@
   }
 </style>
 
-<!-- 状态 -->
-<div class="card">
-  <div class="my-state">
-    <span class="my-dot" id="my-dot"></span>
-    <span class="my-state-text" id="my-state">加载中…</span>
-    <span class="my-state-sub" id="my-sub"></span>
-  </div>
-  <div class="my-facts" id="my-facts"></div>
-</div>
-
-<!-- 服务控制：只在已安装时出现 -->
+<!-- 服务控制：放最前面。只在已安装且已初始化时出现 -->
 <div class="card" id="my-ctl-card" style="display:none">
   <div class="card-title" style="margin-bottom:12px">服务控制</div>
   <div class="my-ctl">
@@ -99,6 +89,16 @@
     <span class="spacer"></span>
     <button class="btn ghost" id="my-refresh">重新检测</button>
   </div>
+</div>
+
+<!-- 状态 -->
+<div class="card">
+  <div class="my-state">
+    <span class="my-dot" id="my-dot"></span>
+    <span class="my-state-text" id="my-state">加载中…</span>
+    <span class="my-state-sub" id="my-sub"></span>
+  </div>
+  <div class="my-facts" id="my-facts"></div>
 </div>
 
 <!-- 未安装时的引导 -->
@@ -174,13 +174,14 @@
         $('my-sub').textContent = '';
 
         // 信息格只放概览该有的东西：
-        // 版本、端口、运行时长、进程号。
+        // 版本、端口、运行时长、进程号、作者。
         // 数据目录大小 / root 密码 / 管理器版本都不在这里。
         const facts = [
           ['版本', info.version || '—'],
           ['端口', String(info.port || '—') + (info.listening ? ' · 监听中' : '')],
           ['运行时长', running ? fmtDur(info.uptime) : '—'],
           ['进程号', running ? String(info.pid) : '—'],
+          ['作者', info.author || '—'],
         ];
         $('my-facts').innerHTML = facts
           .map(([k, v]) => `<div class="my-fact"><div class="k">${esc(k)}</div><div class="v">${esc(String(v))}</div></div>`)

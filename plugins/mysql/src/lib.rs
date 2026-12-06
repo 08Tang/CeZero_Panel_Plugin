@@ -52,6 +52,12 @@ const DEFAULT_PORT: u16 = 3306;
 /// 并在 `version::profile()` 里加对应的配置差异。
 const SUPPORTED_MAJOR: &str = "8.4";
 
+/// 插件作者，显示在概览的信息格里。
+///
+/// 和 `plugin.toml` 的 `author` 保持一致。插件运行时读不到自己的
+/// manifest，所以这里硬编码一份 —— 改作者名记得两边都改。
+const AUTHOR: &str = "TKexig";
+
 /* ============================ 全局状态 ============================ */
 
 struct State {
@@ -216,6 +222,44 @@ static ALIVE_CACHE: Mutex<Option<(u32, std::time::Instant)>> = Mutex::new(None);
 /// 进程扫描负结果缓存：上次扫描时间（没找到时记录）。
 static SCAN_CACHE: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 
+/// 「正在跑临时实例」标志。
+///
+/// 初始化、补建账号、强制改密这些操作都会临时起一个 mysqld，
+/// 和真实例同名（都叫 mysqld.exe），靠进程名分不出来。
+///
+/// 临时实例活着的时候，`running_pid` 扫到的可能是它 —— 页面就会显示
+/// 「运行中」，用户以为能改密，实际服务没起来；概览页同时显示「已停止」，
+/// 两个页面打架。
+///
+/// 所以临时实例运行期间把它置 true，`running_pid` 直接返回 0
+/// （对用户来说服务确实没起来）。结束后置回 false。
+static TEMP_INSTANCE: AtomicBool = AtomicBool::new(false);
+
+/// 标记临时实例开始 / 结束。
+fn set_temp_instance(on: bool) {
+    TEMP_INSTANCE.store(on, Ordering::SeqCst);
+}
+
+/// 等某个 pid 从进程表里消失，最多等 `timeout_ms`。返回是否已消失。
+///
+/// `proc::kill()` 只是发终止信号，进程真正退出、以及 `tasklist` 不再
+/// 列出它，还要一小会儿（实测 mysqld 约 1.5 秒）。临时实例用完之后
+/// 必须等它彻底消失，否则紧接着的状态查询会把它当成主实例。
+fn wait_gone(pid: u32, timeout_ms: u64) -> bool {
+    if pid == 0 {
+        return true;
+    }
+    let mut waited = 0u64;
+    while waited < timeout_ms {
+        if !proc::alive(pid) {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        waited += 200;
+    }
+    !proc::alive(pid)
+}
+
 /// 找正在运行的 mysqld 进程 PID。
 ///
 /// # 性能
@@ -236,6 +280,12 @@ static SCAN_CACHE: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 fn running_pid() -> u32 {
     const ALIVE_TTL: std::time::Duration = std::time::Duration::from_secs(2);
     const NEGATIVE_TTL: std::time::Duration = std::time::Duration::from_secs(5);
+
+    // 临时实例在跑：对用户来说服务没起来，直接当未运行。
+    // 否则会扫到那个临时 mysqld，页面显示「运行中」而实际连不上。
+    if TEMP_INSTANCE.load(Ordering::SeqCst) {
+        return 0;
+    }
 
     // 1. 2 秒内确认过活着，直接返回
     if let Ok(g) = ALIVE_CACHE.lock() {
@@ -569,12 +619,16 @@ fn ensure_tcp_account(password: &str) {
     let args = [ini_arg.as_str(), "--standalone", port_arg.as_str()];
 
     logger("info", "正在补建 root@127.0.0.1 账号…");
+    // 标记临时实例开始：期间 running_pid 一律返回 0
+    set_temp_instance(true);
     let Some(pid) = proc::spawn_background(&exe, &args) else {
+        set_temp_instance(false);
         logger("warn", "临时实例启动失败，跳过账号补建");
         return;
     };
     // 等它起来
     if !proc::wait_port(tmp_port, 20_000) {
+        set_temp_instance(false);
         logger("warn", "临时实例未在 20 秒内就绪，跳过账号补建");
         proc::kill(pid);
         return;
@@ -582,21 +636,24 @@ fn ensure_tcp_account(password: &str) {
 
     let ok = password::create_tcp_account(tmp_port, password);
     proc::kill(pid);
-    for _ in 0..40 {
-        if !proc::alive(pid) {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(250));
-    }
-    if proc::alive(pid) {
+    if !wait_gone(pid, 10_000) {
         proc::kill_force(pid);
+        wait_gone(pid, 3_000);
     }
 
-    // 临时实例已经关掉，必须清掉进程缓存。
+    // 临时实例已经关掉，先解除标记再清缓存 ——
+    // 顺序反了的话 running_pid 仍会因标记而返回 0，清缓存也白清。
     //
-    // 否则 running_pid 可能缓存着这个临时实例的 PID，
-    // 接下来用户点「启动」会被误判成「已在运行」—— 实测踩过。
-    // 临时实例和真实例都叫 mysqld.exe，靠进程名区分不了。
+    // 另外还必须清掉进程缓存，否则 running_pid 可能缓存着这个临时
+    // 实例的 PID，接下来用户点「启动」会被误判成「已在运行」。
+    set_temp_instance(false);
+    // 等进程从进程表里彻底消失再清缓存。
+    //
+    // kill() 只是发终止信号，mysqld 真正退出（以及 tasklist 不再列出它）
+    // 还要一小会儿。这里如果立刻 invalidate，下一次 running_pid 扫描
+    // 会扫到这个正在退出的临时实例，把它当成主实例 —— 页面显示
+    // 「运行中」，用户以为能改密，实际服务没起来。实测约 1.5 秒。
+    wait_gone(pid, 5_000);
     invalidate_pid_cache();
 
     if ok {
@@ -963,9 +1020,13 @@ fn do_force_change_password() -> Outcome {
     let Some(pid) = proc::spawn_background(&exe, &arg_refs) else {
         return Outcome::err(Code::Internal, "临时实例启动失败");
     };
+    // 标记临时实例：期间 running_pid 一律返回 0，避免页面把它
+    // 当成主实例在跑
+    set_temp_instance(true);
     // 管道没有端口可探测，给它固定时间把系统表加载完
     std::thread::sleep(std::time::Duration::from_secs(8));
     if !proc::alive(pid) {
+        set_temp_instance(false);
         logger("error", "临时实例启动后立即退出，详见错误日志");
         return Outcome::err(Code::Internal, "临时实例启动失败，详见日志");
     }
@@ -982,7 +1043,8 @@ fn do_force_change_password() -> Outcome {
     if proc::alive(pid) {
         proc::kill_force(pid);
     }
-    // 临时实例已关，清掉进程缓存（否则会被误判成主实例还在跑）
+    // 临时实例已关：先解除标记再清进程缓存（否则会被误判成主实例还在跑）
+    set_temp_instance(false);
     invalidate_pid_cache();
 
     match result {
@@ -1060,6 +1122,7 @@ fn info_json() -> String {
 \"version\":\"{}\",\"manager_version\":\"{}\",\"manager_choice\":\"{}\",\
 \"supported\":\"{}\",\
 \"uptime\":{uptime},\"has_password\":{has_pw},\"password_forced\":{forced},\
+\"author\":\"{AUTHOR}\",\
 \"runtime\":\"{}\",\"exe\":\"{}\"}}",
         json_escape(&version),
         json_escape(&manager),

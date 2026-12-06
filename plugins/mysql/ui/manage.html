@@ -316,13 +316,14 @@
       // 这时候给用户看端口设置和改密表单毫无意义 —— 他真正要做的
       // 是点「初始化」。所以未初始化一律显示安装流程，
       // 只有初始化完成后才切到账号 + 端口。
+      // 端口排最前面 —— 它是装好后最常改的一项，放底下要滚半天。
       R.innerHTML = inited
-        ? `${accountSection(i, running)}${portSection(i)}${uninstallSection(i)}`
+        ? `${portSection(i)}${accountSection(i, running)}${uninstallSection(i)}`
         : installFlow(installed);
 
       if (inited) {
-        bindAccount(i, running);
         bindPort();
+        bindAccount(i, running);
         bindUninstall();
       } else {
         bindInstallFlow(installed);
@@ -554,6 +555,15 @@
             const r = await action('initialize');
             const ok = r && r.code === 0;
             toast((r && r.message) || (ok ? '初始化完成' : '初始化失败'), ok ? 'ok' : 'err', ok ? 6000 : 8000);
+            if (ok) {
+              // 初始化末尾会临时起一个 mysqld 补建账号再关掉。
+              // 刚返回时那个进程可能还没完全退出，立刻取状态会读到
+              // running=true，页面就会显示「运行中」的改密表单，而
+              // 概览页显示「已停止」—— 两边打架，用户以为能改密。
+              //
+              // 等一下再取，让临时实例彻底退干净。
+              await new Promise((res) => setTimeout(res, 800));
+            }
             await load();
             render();
           } finally {
@@ -934,9 +944,53 @@
 
     /* ---------- 启动 ---------- */
 
+    /**
+     * 后台静默刷新。
+     *
+     * 只有**关键状态**真的变了才重渲染 —— 否则用户正在填密码框，
+     * 每 5 秒被清空一次会很恼人。
+     *
+     * 关键状态 = 决定页面结构的那几个：是否安装 / 是否初始化 / 是否运行。
+     */
+    async function refreshQuietly() {
+      const before = {
+        installed: !!S.info.installed,
+        initialized: !!S.info.initialized,
+        running: !!S.info.running,
+      };
+      await load();
+      const after = {
+        installed: !!S.info.installed,
+        initialized: !!S.info.initialized,
+        running: !!S.info.running,
+      };
+      if (before.installed !== after.installed
+        || before.initialized !== after.initialized
+        || before.running !== after.running) {
+        render();
+      }
+    }
+
     await load();
     render();
 
-    root.addEventListener('plugin:unmount', () => { revealed = ''; }, { once: true });
+    // 定时刷新状态。
+    //
+    // 管理页的「修改密码」等按钮是否可用取决于 MySQL 是否在运行，
+    // 而运行状态会从别处变（在概览页点启动、mysqld 自己挂了、初始化
+    // 时临时起的实例还没退干净……）。不轮询的话，页面会一直显示
+    // 打开时的旧状态，用户以为能改密，点下去才报错，或者反过来
+    // 明明在运行却显示「无法修改」，必须手动刷新页面才恢复。
+    //
+    // 5 秒一次。比概览的 4 秒慢一点：这边是表单，重渲染太频繁会打断
+    // 用户输入。
+    const stateTimer = setInterval(() => {
+      if (!document.hidden) refreshQuietly();
+    }, 5000);
+
+    root.addEventListener('plugin:unmount', () => {
+      clearInterval(stateTimer);
+      revealed = '';
+    }, { once: true });
   })();
 </script>
