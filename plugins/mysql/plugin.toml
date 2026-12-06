@@ -1,7 +1,7 @@
 id = "mysql"
 name = "MySQL"
 description = "便携版 MySQL 数据库。安装、初始化、启停与账号管理，不写入系统服务。"
-version = "0.1.9"
+version = "0.2.0"
 api_version = "2"
 author = "TKexig"
 category = "数据库"
@@ -166,6 +166,13 @@ kind = "custom"
 # 如果在 manifest 里也声明一遍，面板会在概览页再画一份，重复且易冲突。
 #
 # 插件内部仍用 set_setting/get_setting 读写这些键，不声明不影响功能。
+
+[[settings]]
+key = "auto_start"
+label = "面板启动时自动启动 MySQL"
+kind = "bool"
+default = false
+help = "面板启动（或启用本插件）时自动拉起 mysqld。便携版不写系统服务，所以没有开机自启。"
 
 [[settings]]
 key = "keep_running_on_exit"

@@ -11,7 +11,7 @@
 
 | 页面 | 能做什么 |
 | --- | --- |
-| 概览 | 状态、版本、端口、运行时长、进程号、启停控制 |
+| 概览 | 服务控制、状态、版本、端口、运行时长、进程号、作者 |
 | 管理 | 未安装时显示安装流程；装好后是账号管理与端口设置 |
 | 运行信息 | 版本、管理器版本、端口、进程、运行时长、各路径（只读） |
 | 日志 | 读 mysqld 错误日志（可调行数） |
@@ -248,6 +248,52 @@ MySQL 的运行状态会在页面之外变化（在概览页点启动、mysqld �
 - 概览页：4 秒一次
 - 管理页：5 秒一次，但**只有 installed / initialized / running 真的
   变了才重渲染** —— 否则用户正在填密码框，每 5 秒被清空一次很恼人
+
+### 停止 MySQL 要 24 秒，面板一起卡死
+
+这是最折腾的一个。停止实测 **24.65 秒**，整个面板跟着卡住。
+
+根因链条：
+
+1. `--initialize` 生成的初始密码带 **expired** 标记，MySQL 要求首次
+   登录必须立刻改密，在那之前**任何语句都拒绝执行**：
+   ```text
+   ERROR 1820 (HY000): You must reset your password using ALTER USER
+   statement before executing this statement.
+   ```
+2. 于是 `mysqladmin shutdown` 登录失败。而且 `mysqladmin` **根本不支持**
+   `--connect-expired-password`（那是 `mysql` 客户端独有的），传了只会报
+   `unknown option`。
+3. 代码退到 `taskkill` 兜底，但面板以 Windows 服务运行时拉起的 mysqld
+   权限更高，`taskkill` 被拒（Access is denied）。
+4. 最后卡满 15 秒轮询才放弃 —— 加上前面的重试，总共 24 秒。
+
+三处修正：
+
+- **`activate_initial_password()`**：初始化一结束就把初始密码 ALTER 成
+  同一个密码，清掉 expired 标记。这一步顺带把 `root@127.0.0.1` 账号
+  建出来，原来那个「临时起实例建账号」的 `create_tcp_account` 可以删了。
+- **`shutdown_via_admin()` 改用 `mysql` 客户端**执行 `SHUTDOWN` 语句，
+  它支持过期密码参数；超时从 30 秒降到 15 秒。
+- **`do_stop` 的等待**从 15 秒降到 8 秒，且用 `wait_gone`（200ms 一次）。
+
+**结果：24.65 秒 → 1.4 秒。**
+
+### 自动启动 / 停用 / 退出 / 卸载，各自的行为
+
+| 场景 | 行为 | 在哪实现 |
+| --- | --- | --- |
+| 面板启动、启用插件 | 勾了「面板启动时自动启动」就拉起 mysqld | `mysql_init` 里读 `auto_start` |
+| 停用插件 | **先停 MySQL 再卸载 DLL** | `[lifecycle] on_disable` → `before_disable` |
+| 面板退出 | 停 MySQL（除非勾了「继续运行」） | `mysql_shutdown` 里走 `SHUTDOWN` 语句 |
+| 卸载 runtime | **运行中直接拒绝**，要求先停止 | `do_uninstall_runtime` 开头 `is_running()` |
+
+面板的设计是「停用插件只调 `shutdown`，不调 `stop`」—— 因为停用 Nginx
+插件不等于要下线网站。所以 MySQL 想在停用时停服务，必须靠 manifest 的
+`[lifecycle] on_disable` 钩子，不能指望 `shutdown`。
+
+`mysql_shutdown` 里也不能用 `taskkill`：面板以服务运行时权限不够，
+必须走 MySQL 协议发 `SHUTDOWN` 让 mysqld 自己退。
 
 ---
 

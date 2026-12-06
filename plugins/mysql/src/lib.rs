@@ -139,15 +139,6 @@ fn mysql_exe() -> Option<PathBuf> {
     }))
 }
 
-/// mysqladmin 可执行文件（优雅关闭用）。
-fn mysqladmin_exe() -> Option<PathBuf> {
-    base_dir().map(|p| p.join("bin").join(if cfg!(windows) {
-        "mysqladmin.exe"
-    } else {
-        "mysqladmin"
-    }))
-}
-
 /* ============================ 设置读写 ============================ */
 
 /// 读设置。
@@ -634,7 +625,12 @@ fn ensure_tcp_account(password: &str) {
         return;
     }
 
-    let ok = password::create_tcp_account(tmp_port, password);
+    // 激活初始密码 + 补建 root@127.0.0.1。
+    //
+    // 两件事合成一次 SQL：初始密码是 expired 状态，必须先 ALTER 成
+    // 同一个密码才能清掉过期标记，否则之后 shutdown / 改密全都会报
+    // ERROR 1820。
+    let ok = password::activate_initial_password(tmp_port, password);
     proc::kill(pid);
     if !wait_gone(pid, 10_000) {
         proc::kill_force(pid);
@@ -902,17 +898,18 @@ fn do_stop() -> Outcome {
         }
     }
 
-    // 等它真正退出
-    for _ in 0..60 {
-        if !proc::alive(pid) {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(250));
-    }
-    if proc::alive(pid) {
-        logger("warn", "mysqld 未在 15 秒内退出，尝试强制结束");
+    // 等它真正退出。
+    //
+    // 正常情况下 `SHUTDOWN` 语句 1~3 秒内就退干净了，所以先用
+    // `wait_gone` 快速等 8 秒（内部 200ms 一次，比原来的 250ms 密）。
+    // 8 秒还没退才认为卡住了，强制结束。
+    //
+    // 原来这里等 15 秒，加上前面的失败重试，实测停止要 24 秒 ——
+    // 面板整个卡住，用户以为死了。
+    if !wait_gone(pid, 8_000) {
+        logger("warn", "mysqld 未在 8 秒内退出，尝试强制结束");
         proc::kill_force(pid);
-        std::thread::sleep(std::time::Duration::from_millis(800));
+        wait_gone(pid, 3_000);
     }
 
     if proc::alive(pid) {
@@ -1369,7 +1366,25 @@ unsafe extern "C" fn mysql_init(host: *const HostApi) -> Outcome {
     let pid = running_pid();
     if pid != 0 {
         logger("info", &format!("发现已在运行的 mysqld (pid={pid})"));
+        return Outcome::ok();
     }
+
+    // 「面板启动时自动启动 MySQL」
+    //
+    // 只在用户勾了选项、且已经装好并初始化过时才自动拉起来。
+    // 注意这里是面板**加载插件**的时机（面板启动 / 启用插件），
+    // 不是开机自启 —— 便携版不写系统服务，所以没有开机自启的概念。
+    if get_bool("auto_start") && is_installed() && is_initialized() {
+        logger("info", "已开启自动启动，正在拉起 mysqld…");
+        let r = do_start();
+        if r.code == Code::Ok as i32 {
+            logger("info", "自动启动成功");
+        } else {
+            let msg = unsafe { r.message.as_str() }.unwrap_or("未知错误").to_string();
+            logger("warn", &format!("自动启动失败: {msg}"));
+        }
+    }
+
     Outcome::ok()
 }
 
@@ -1423,7 +1438,22 @@ unsafe extern "C" fn mysql_shutdown() {
     let pid = running_pid();
     if pid != 0 {
         logger("info", &format!("插件关闭，停止 mysqld (pid={pid})"));
-        proc::kill(pid);
+        // 用 SHUTDOWN 语句优雅关闭，不要 taskkill。
+        //
+        // 面板以 Windows 服务运行时拉起的 mysqld 权限更高，taskkill
+        // 会被拒绝（Access is denied），进程就留在那儿占着 3306。
+        // 走 MySQL 协议发关闭命令是 mysqld 自己退出，不需要进程权限。
+        //
+        // 这是面板退出的最后一步，没法再等很久，所以给个短超时；
+        // 关不掉也不阻塞退出 —— 面板已经要走了，卡住只会让用户
+        // 以为程序死了。
+        if password::shutdown_via_admin(get_port()) {
+            logger("info", "已通过 SHUTDOWN 语句关闭 mysqld");
+            wait_gone(pid, 5_000);
+        } else {
+            logger("warn", "优雅关闭失败，尝试结束进程");
+            proc::kill(pid);
+        }
     }
 }
 

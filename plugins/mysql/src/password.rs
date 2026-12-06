@@ -273,8 +273,25 @@ pub fn parse_temp_password(text: &str) -> Option<String> {
 /// 自己退出，不需要进程权限。这是唯一可靠的办法。
 ///
 /// 需要知道 root 密码（已加密保存的那份）。
+/// 优雅关闭 mysqld。
+///
+/// # 为什么不用 `mysqladmin shutdown`
+///
+/// `mysqladmin` **不支持** `--connect-expired-password` —— 那是 `mysql`
+/// 客户端独有的选项。而 `--initialize` 生成的初始密码是**过期**状态，
+/// 所以 `mysqladmin shutdown` 永远报：
+///
+/// ```text
+/// error: 'Your password has expired. To log in you must change it
+///         using a client that supports expired passwords.'
+/// ```
+///
+/// 于是每次停止都要走 taskkill 兜底；面板以服务运行时 taskkill 又因权限
+/// 被拒，最后卡满 15 秒轮询才放弃 —— 实测停止要 24 秒。
+///
+/// 改用 `mysql` 客户端执行 `SHUTDOWN` 语句：它支持过期密码参数。
 pub fn shutdown_via_admin(port: u16) -> bool {
-    let Some(exe) = crate::mysqladmin_exe() else {
+    let Some(exe) = crate::mysql_exe() else {
         return false;
     };
     if !exe.exists() {
@@ -294,36 +311,53 @@ pub fn shutdown_via_admin(port: u16) -> bool {
         "-uroot",
         pass_arg.as_str(),
         "--connect-expired-password",
-        "shutdown",
+        "-e",
+        "SHUTDOWN",
     ];
     matches!(
-        crate::proc::run_capture_status(&exe, &args, 30_000),
+        crate::proc::run_capture_status(&exe, &args, 15_000),
         Some((true, _))
     )
 }
 
-/// 补建 `root@127.0.0.1` 账号。
+/// 把初始密码「激活」：改成同一个密码，但清除过期状态。
 ///
-/// MySQL 初始化只建 `root@localhost`。从面板或命令行用 `127.0.0.1`
-/// 连接时主机匹配规则不同，容易报 `ERROR 1130 Host is not allowed`。
-/// 这里连上一个临时实例，把账号复制一份到 127.0.0.1。
+/// # 为什么需要这一步
 ///
-/// 失败不算致命 —— 用 localhost 仍然能连，所以返回 bool 让调用方
-/// 只记警告。
-pub fn create_tcp_account(port: u16, password: &str) -> bool {
+/// `mysqld --initialize` 生成的随机密码带 **expired** 标记。MySQL 要求
+/// 首次登录必须立刻改密，在那之前**任何语句都拒绝执行**：
+///
+/// ```text
+/// ERROR 1820 (HY000): You must reset your password using ALTER USER
+/// statement before executing this statement.
+/// ```
+///
+/// 连 `SHUTDOWN` 都不让执行 —— 于是「停止 MySQL」只能靠 taskkill 兜底，
+/// 而面板以服务运行时 taskkill 因权限被拒，最后卡满 15 秒才放弃。
+///
+/// 初始化一结束就把它 ALTER 成同一个密码，过期标记就清掉了，
+/// 后续 shutdown / 改密 / 建账号都能正常走。
+///
+/// 失败不算致命：只是停止会慢一点，功能仍可用。
+pub fn activate_initial_password(port: u16, password: &str) -> bool {
     let Some(exe) = crate::mysql_exe() else {
         return false;
     };
     if !exe.exists() {
         return false;
     }
-    // CREATE USER 已存在会报错，用 IF NOT EXISTS 更稳
+
+    // 同一个密码重新 IDENTIFIED BY 一次，MySQL 就会清掉 expired 标记。
+    // 顺手把 127.0.0.1 的账号也建出来 —— 面板和命令行都用它连。
     let sql = format!(
-        "CREATE USER IF NOT EXISTS 'root'@'127.0.0.1' IDENTIFIED BY '{}'; \
+        "ALTER USER 'root'@'localhost' IDENTIFIED BY '{p}'; \
+         CREATE USER IF NOT EXISTS 'root'@'127.0.0.1' IDENTIFIED BY '{p}'; \
          GRANT ALL PRIVILEGES ON *.* TO 'root'@'127.0.0.1' WITH GRANT OPTION; \
+         ALTER USER 'root'@'127.0.0.1' IDENTIFIED BY '{p}'; \
          FLUSH PRIVILEGES;",
-        esc_sql(password)
+        p = esc_sql(password)
     );
+
     let port_arg = format!("-P{port}");
     let pass_arg = format!("-p{password}");
     let args = [
@@ -332,6 +366,7 @@ pub fn create_tcp_account(port: u16, password: &str) -> bool {
         port_arg.as_str(),
         "-uroot",
         pass_arg.as_str(),
+        "--connect-expired-password",
         "-e",
         sql.as_str(),
     ];
@@ -340,7 +375,6 @@ pub fn create_tcp_account(port: u16, password: &str) -> bool {
         Some((true, _))
     )
 }
-
 /// 用 mysql 客户端在线改密（需要知道旧密码）。
 ///
 /// 必须带 `--connect-expired-password`：MySQL 用 `--initialize`
