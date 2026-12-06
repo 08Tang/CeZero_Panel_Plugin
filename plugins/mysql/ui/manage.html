@@ -210,6 +210,79 @@
       return `<span class="mm-tag ${kind}">${esc(text)}</span>`;
     }
 
+    /* ---------- 管理器版本辅助 ---------- */
+
+    /**
+     * 当前选的是不是「自动」。
+     *
+     * 必须用 manager_choice（用户选的原值），不能用 manager_version ——
+     * 后者是实际生效的版本，auto 时会被后端解析成 "8.4"，拿它判断
+     * 会永远得到「不是自动」。
+     */
+    function isAuto() {
+      const v = (S.info.manager_choice || 'auto').trim();
+      return v === 'auto' || v === '';
+    }
+
+    /**
+     * 自动模式下能不能装。
+     *
+     * 后端 probe 返回的 auto_supported 已经按压缩包版本算好了，
+     * 这里只是转成布尔值 —— 判定逻辑不在这边重复实现。
+     */
+    function autoOk() {
+      return S.probe.auto_supported !== false;
+    }
+
+    /**
+     * 「自动」这个选项的文案。
+     *
+     * 自动模式会按压缩包里的版本号决定用哪套配置模板。适配的时候
+     * 直接写清楚会落到哪个版本，别让用户猜；判不出适配版本时也要
+     * 当场说清楚，而不是等他点安装才报错。
+     */
+    function autoLabel() {
+      const supported = S.probe.supported || '8.4';
+      return autoOk()
+        ? `自动（MySQL ${supported}.x）`
+        : '自动（当前找不到适配的版本）';
+    }
+
+    /** 管理器版本下拉框的选项。 */
+    function managerOptions() {
+      const cur = isAuto() ? 'auto' : (S.info.manager_choice || 'auto').trim();
+      const opts = [
+        { value: 'auto', label: autoLabel() },
+        { value: '8.4', label: 'MySQL 8.4.x' },
+      ];
+      return opts
+        .map((o) => `<option value="${esc(o.value)}"${o.value === cur ? ' selected' : ''}>${esc(o.label)}</option>`)
+        .join('');
+    }
+
+    /** 安装按钮能不能点。 */
+    function canInstall() {
+      // 没选包 → 不能装（理由优先说这个）
+      if (!(S.probe.local_zip || '')) return false;
+      // 自动模式下找不到适配版本 → 不能装，除非手动选了固定版本
+      if (isAuto() && !autoOk()) return false;
+      return true;
+    }
+
+    /** 安装按钮不可点时的理由。 */
+    function installBlockReason() {
+      if (!(S.probe.local_zip || '')) {
+        return '请先选择 MySQL 压缩包。';
+      }
+      if (isAuto() && !autoOk()) {
+        const v = S.probe.zip_version || S.probe.zip_major || '未知';
+        return `自动模式找不到适配的版本（压缩包是 MySQL ${v}）。`
+             + `请在「管理器版本」里手动选择一个固定版本，或换一个 `
+             + `${S.probe.supported || '8.4'}.x 的压缩包。`;
+      }
+      return '';
+    }
+
     function fmtSize(n) {
       if (!n) return '—';
       const u = ['B', 'KB', 'MB', 'GB'];
@@ -322,7 +395,6 @@
             </div>
             <div class="mm-desc">
               从 MySQL 官网下载的 <b>Windows (x86, 64-bit), ZIP Archive</b> 便携版。
-              选好后会先校验版本，再解压到 <code>runtime/base/</code>。
             </div>
             <div class="mm-pick">
               <div class="mm-path ${zip ? '' : 'empty'}" title="${esc(zip)}">
@@ -343,25 +415,27 @@
           <div class="mm-body">
             <div class="mm-title">解压安装</div>
             <div class="mm-desc">
-              把压缩包解开到 <code>runtime/base/</code>。这一步只铺文件，
-              不动数据目录，也不写系统服务。
+              点「安装」后自动完成，不需要手动解压或改配置。
             </div>
             <div class="mm-ver-row">
               <span class="mm-ver-label">管理器版本</span>
-              <select class="select" id="mm-manager" style="min-width:220px">
-                <option value="auto">自动选择（按安装包判定）</option>
-                <option value="8.4">MySQL 8.4.x</option>
+              <select class="select" id="mm-manager" style="min-width:280px">
+                ${managerOptions()}
               </select>
             </div>
             <div class="mm-ver-hint">
               不同版本的 <code>my.ini</code> 配置项不同。比如 8.4 已移除
               <code>query_cache_*</code>，写进去会让 mysqld 拒绝启动。
-              选「自动选择」时按压缩包版本号判定。
+              ${autoOk() ? '' : '自动模式找不到适配的版本，请手动选择一个固定版本。'}
             </div>
             <div class="mm-pick" style="margin-top:13px">
-              <button class="btn primary" id="mm-install" ${zip ? '' : 'disabled title="请先选择压缩包"'}>安装</button>
+              <button class="btn primary" id="mm-install" ${canInstall() ? '' : 'disabled'}>安装</button>
               <button class="btn ghost" id="mm-probe">重新检测</button>
             </div>
+            ${canInstall() ? '' : `<div class="mm-warn mm-danger" style="margin-top:11px">
+              <span>⚠</span>
+              <span>${esc(installBlockReason())}</span>
+            </div>`}
             <div class="mm-bar" id="mm-bar-1"><i></i></div>
           </div>
         </div>
@@ -395,8 +469,8 @@
       // —— 管理器版本（只在未安装时存在） ——
       const sel = $('mm-manager');
       if (sel) {
-        const cur = (S.info.manager_version === 'auto' || !S.info.manager_version)
-          ? 'auto' : S.info.manager_version;
+        // 用 manager_choice，理由见 isAuto()
+        const cur = (S.info.manager_choice || 'auto').trim() || 'auto';
         if ([...sel.options].some((o) => o.value === cur)) sel.value = cur;
         sel.onchange = async () => {
           await api('/settings', {

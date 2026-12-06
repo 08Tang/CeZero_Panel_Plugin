@@ -342,6 +342,16 @@ fn parse_version(text: &str) -> Option<String> {
     None
 }
 
+/// 取版本号的主次版本，如 `8.4.13.1` → `8.4`。
+fn major_of(version: &str) -> String {
+    let parts: Vec<&str> = version.split('.').collect();
+    if parts.len() >= 2 {
+        format!("{}.{}", parts[0], parts[1])
+    } else {
+        version.to_string()
+    }
+}
+
 /// 管理器版本判定：`auto` 时按实际版本归类。
 ///
 /// 返回值形如 `"8.4"`，用于选择配置模板。
@@ -352,16 +362,44 @@ fn manager_version() -> String {
         return chosen;
     }
     match detect_version() {
-        Some(v) => {
-            let parts: Vec<&str> = v.split('.').collect();
-            if parts.len() >= 2 {
-                format!("{}.{}", parts[0], parts[1])
-            } else {
-                SUPPORTED_MAJOR.to_string()
-            }
-        }
+        Some(v) => major_of(&v),
         None => SUPPORTED_MAJOR.to_string(),
     }
+}
+
+/// 安装前的版本适配检查。
+///
+/// 「自动」模式下按压缩包里的版本号判定该用哪套配置模板。判不出来
+/// （包不是 8.4.x）就**不允许安装** —— 用错的模板写出来的 `my.ini`
+/// 会让 mysqld 直接拒绝启动，装了也是白装，不如当场拦住。
+///
+/// 想强行装的话，用户可以在「管理器版本」里手动选一个固定版本，
+/// 那表示「我知道自己在干什么」。
+fn check_install_compatible(zip: &Path) -> Result<(), String> {
+    let choice = get_setting("manager_version").unwrap_or_else(|| "auto".into());
+    let choice = choice.trim().to_string();
+
+    // 手动指定了固定版本 → 放行，由用户自己承担后果
+    if !choice.is_empty() && choice != "auto" {
+        return Ok(());
+    }
+
+    let ver = match zip::peek_version(zip) {
+        Some(v) => v,
+        None => {
+            return Err(
+                "无法识别压缩包里的 MySQL 版本，请在「管理器版本」里手动选择".to_string(),
+            )
+        }
+    };
+    let major = major_of(&ver);
+    if major != SUPPORTED_MAJOR {
+        return Err(format!(
+            "自动模式找不到适配的版本：压缩包是 MySQL {major}，当前只适配 {SUPPORTED_MAJOR}。\
+             请在「管理器版本」里手动选择一个固定版本后再安装。"
+        ));
+    }
+    Ok(())
 }
 
 /* ============================ 日志 ============================ */
@@ -668,6 +706,11 @@ fn do_install() -> Outcome {
 
     if is_running() {
         return Outcome::err(Code::AlreadyRunning, "MySQL 正在运行，请先停止再安装");
+    }
+
+    // 版本适配检查：自动模式判不出适配版本就不让装
+    if let Err(msg) = check_install_compatible(&src) {
+        return Outcome::err_owned(Code::Unsupported, msg);
     }
 
     // 已安装则先清掉旧 base（保留 data）
@@ -1006,11 +1049,13 @@ fn info_json() -> String {
     format!(
         "{{\"installed\":{installed},\"initialized\":{initialized},\
 \"running\":{running},\"pid\":{pid},\"port\":{port},\"listening\":{listening},\
-\"version\":\"{}\",\"manager_version\":\"{}\",\"supported\":\"{}\",\
+\"version\":\"{}\",\"manager_version\":\"{}\",\"manager_choice\":\"{}\",\
+\"supported\":\"{}\",\
 \"uptime\":{uptime},\"has_password\":{has_pw},\"password_forced\":{forced},\
 \"runtime\":\"{}\",\"exe\":\"{}\"}}",
         json_escape(&version),
         json_escape(&manager),
+        json_escape(&manager_choice()),
         SUPPORTED_MAJOR,
         json_escape(&runtime),
         json_escape(
@@ -1019,6 +1064,16 @@ fn info_json() -> String {
                 .unwrap_or_default()
         ),
     )
+}
+
+/// 用户在「管理器版本」里选的原值（`auto` 或具体版本）。
+///
+/// 和 `manager_version()` 的区别：后者是**实际生效**的版本，auto 时
+/// 会被解析成 "8.4"。页面判断「是不是自动模式」必须用这个。
+fn manager_choice() -> String {
+    let v = get_setting("manager_version").unwrap_or_else(|| "auto".into());
+    let v = v.trim().to_string();
+    if v.is_empty() { "auto".to_string() } else { v }
 }
 
 /// 已运行秒数。
@@ -1081,14 +1136,7 @@ fn do_probe() -> Outcome {
         match zip::peek_version(Path::new(&zip)) {
             Some(v) => {
                 parts.push(format!("\"zip_version\":\"{}\"", json_escape(&v)));
-                let major = {
-                    let p: Vec<&str> = v.split('.').collect();
-                    if p.len() >= 2 {
-                        format!("{}.{}", p[0], p[1])
-                    } else {
-                        v.clone()
-                    }
-                };
+                let major = major_of(&v);
                 parts.push(format!("\"zip_major\":\"{}\"", json_escape(&major)));
                 parts.push(format!(
                     "\"compatible\":{}",
@@ -1118,11 +1166,29 @@ fn do_probe() -> Outcome {
         .unwrap_or_default();
     parts.push(format!("\"local_zip\":\"{}\"", json_escape(&local)));
 
+    // 自动模式能不能装。
+    //
+    // 页面用它决定「自动」这个选项怎么显示（自动(MySQL 8.4.x) /
+    // 自动(当前找不到适配的版本)）以及安装按钮是否可点。
+    // 判定逻辑和 do_install 里的一致，避免两边说法不一样。
+    let auto_ok = if local.is_empty() {
+        // 还没选包：谈不上适配与否，按「能装」处理，让安装按钮的
+        // 禁用理由落在「请先选择压缩包」而不是版本上。
+        true
+    } else {
+        check_install_compatible(Path::new(&local)).is_ok()
+    };
+    parts.push(format!("\"auto_supported\":{auto_ok}"));
+
     parts.push(format!(
         "\"installed_version\":\"{}\"",
         json_escape(&detect_version().unwrap_or_default())
     ));
+    // manager_version 是**实际生效**的版本（auto 会被解析成具体版本），
+    // manager_choice 才是用户在下拉框里选的原值。页面要判断「是不是自动」
+    // 必须用后者 —— 用前者会永远得到 "8.4"。
     parts.push(format!("\"manager_version\":\"{}\"", json_escape(&manager_version())));
+    parts.push(format!("\"manager_choice\":\"{}\"", json_escape(&manager_choice())));
 
     Outcome::ok_owned(format!("{{{}}}", parts.join(",")))
 }
