@@ -244,12 +244,13 @@
       // 是点「初始化」。所以未初始化一律显示安装流程，
       // 只有初始化完成后才切到账号 + 端口。
       R.innerHTML = inited
-        ? `${accountSection(i, running)}${portSection(i)}`
+        ? `${accountSection(i, running)}${portSection(i)}${uninstallSection(i)}`
         : installFlow(installed);
 
       if (inited) {
         bindAccount(i, running);
         bindPort();
+        bindUninstall();
       } else {
         bindInstallFlow(installed);
       }
@@ -518,10 +519,6 @@
                  <span>⚠</span>
                  <span>还没有保存的密码。忘了的话用下面的「强制修改密码」重置。</span>
                </div>`}
-          <div class="mm-note">
-            首次登录建议立刻改掉。命令行登录：
-            <code>mysql -h127.0.0.1 -P${esc(i.port || 3306)} -uroot -p</code>
-          </div>
         </div>
 
         <div class="mm-card">
@@ -745,6 +742,68 @@
         toast((r && r.message) || (ok ? '已保存' : '保存失败'), ok ? 'ok' : 'err', ok ? 3000 : 5000);
         await load();
         render();
+      };
+    }
+
+    /* ---------- ④ 卸载 MySQL ---------- */
+
+    /**
+     * 卸载 MySQL（删除运行时）。
+     *
+     * 放在页面最下方 —— 这是破坏性操作，不该出现在首屏。
+     *
+     * 名字叫「卸载 MySQL」而不是「危险操作 / 删除 runtime」：
+     * 用户想表达的是「把 MySQL 卸掉」，不是「删一个叫 runtime 的目录」。
+     * 按钮文案和说明都用这个说法。
+     */
+    function uninstallSection(i) {
+      const running = !!i.running;
+      return `
+        <div class="mm-card">
+          <div class="mm-card-title" style="color:var(--rose-400)">卸载 MySQL</div>
+          <div class="mm-card-desc">
+            删除 <code>runtime/</code> 整个目录，包括解压出来的 MySQL、
+            配置、日志和<b>全部数据库数据</b>。
+          </div>
+          <div class="mm-warn mm-danger">
+            <span>⚠</span>
+            <span>数据会永久丢失，无法恢复。只想卸载插件请用插件列表里的「卸载」按钮。</span>
+          </div>
+          <div class="mm-row">
+            <button class="btn danger" id="mm-uninstall-mysql" ${running ? 'disabled' : ''}>
+              卸载 MySQL
+            </button>
+            ${running ? '<span style="font-size:11.5px;color:var(--text-4)">请先在「概览」页停止 MySQL</span>' : ''}
+          </div>
+        </div>
+      `;
+    }
+
+    function bindUninstall() {
+      const btn = $('mm-uninstall-mysql');
+      if (!btn) return;
+      btn.onclick = async () => {
+        const idx = await window.showMessage({
+          title: '卸载 MySQL',
+          body: '将删除 runtime/ 下的全部内容：解压出来的 MySQL、数据目录、配置和日志。\n\n'
+              + '所有数据库内容会永久丢失，无法恢复。',
+          buttons: ['取消', '确认卸载'],
+          tone: 'danger',
+        });
+        if (idx !== 1) return;
+
+        btn.disabled = true;
+        btn.textContent = '正在卸载…';
+        try {
+          const r = await action('uninstall_runtime');
+          const ok = r && r.code === 0;
+          toast((r && r.message) || (ok ? '已卸载' : '卸载失败'), ok ? 'ok' : 'err', ok ? 3200 : 5500);
+          await load();
+          render();
+        } finally {
+          btn.disabled = false;
+          btn.textContent = '卸载 MySQL';
+        }
       };
     }
 
