@@ -449,6 +449,49 @@ unsafe extern "C" fn demo_action(action: Str) -> Outcome {
                 false => Outcome::err(Code::Internal, "写入设置失败"),
             }
         }
+        // ---- 生命周期钩子示例 ----
+        //
+        // 面板启用 / 停用插件前会调这里，插件可以**拒绝**（返回非 Ok）。
+        // 这是演示「插件有权说不」的最小例子：
+        // 页面上的「禁止关闭插件」按钮会把 lock_disable 设成 1，
+        // 之后停用请求就会被这里拦下来。
+        "before_disable" => {
+            let locked = get_setting("lock_disable").as_deref() == Some("1");
+            if locked {
+                log("warn", "停用被拒绝：用户开启了「禁止关闭插件」");
+                Outcome::err(
+                    Code::Denied,
+                    "插件已被设为禁止关闭。请先在插件页面点「允许关闭」再试。",
+                )
+            } else {
+                log("info", "停用检查通过");
+                Outcome::ok_msg("可以停用")
+            }
+        }
+
+        "before_enable" => {
+            log("info", "启用检查通过");
+            Outcome::ok_msg("可以启用")
+        }
+
+        // 切换「禁止关闭」开关（给页面按钮用）
+        "toggle_lock" => {
+            let next = get_setting("lock_disable").as_deref() != Some("1");
+            if set_setting("lock_disable", if next { "1" } else { "0" }) {
+                log(
+                    "info",
+                    &format!("禁止关闭插件：{}", if next { "已开启" } else { "已关闭" }),
+                );
+                Outcome::ok_msg(if next {
+                    "已禁止关闭插件，现在停用会被拒绝"
+                } else {
+                    "已允许关闭插件"
+                })
+            } else {
+                Outcome::err(Code::Internal, "保存设置失败")
+            }
+        }
+
         // ---- 对接示例：环境信息 ----
         "env" => {
             log("info", &format!("操作系统: {}", std::env::consts::OS));

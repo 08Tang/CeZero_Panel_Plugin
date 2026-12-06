@@ -16,7 +16,7 @@ id = "demo"
 name = "开发示例"
 name_en = "Plugin Demo"
 description = "插件开发示例：演示 DLL 加载、动作回调、异步弹窗、设置读写与自定义界面。"
-version = "0.3.0"
+version = "0.3.1"
 api_version = "2"
 author = "CeZero"
 homepage = "https://github.com/08Tang/CeZero_Panel"
@@ -221,3 +221,35 @@ label = "问候语"
 kind = "text"
 default = "你好"
 help = "插件初始化时读取并写入日志"
+# ---- 生命周期钩子 ----
+#
+# 面板启用 / 停用插件前会先执行这里的动作，插件可以**拒绝**：
+# 返回非 Ok 就会让面板保持原状态，并把消息弹给用户。
+#
+# 本示例演示「禁止关闭」：页面上的按钮会把 lock_disable 设成 1，
+# 之后停用请求就被 before_disable 拦下来。
+[lifecycle]
+on_enable = "before_enable"
+on_disable = "before_disable"
+
+[[actions]]
+id = "before_enable"
+title = "启用前检查"
+kind = "custom"
+
+[[actions]]
+id = "before_disable"
+title = "停用前检查"
+kind = "custom"
+
+[[actions]]
+id = "toggle_lock"
+title = "切换禁止关闭"
+kind = "custom"
+
+[[settings]]
+key = "lock_disable"
+label = "禁止关闭插件"
+kind = "bool"
+default = false
+help = "开启后，停用插件会被 before_disable 钩子拒绝（测试用）"

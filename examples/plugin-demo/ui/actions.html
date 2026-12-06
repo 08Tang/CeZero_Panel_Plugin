@@ -61,6 +61,13 @@
     border-radius: 5px;
     font-family: var(--font-mono);
   }
+
+  /* 禁止关闭的状态文字 */
+  .dm-state {
+    font-size: 11.5px;
+    color: var(--text-3);
+    margin-left: 2px;
+  }
 </style>
 
 <div class="card">
@@ -101,6 +108,20 @@
     <button class="btn" id="dm-pick-dir">选择目录</button>
     <button class="btn" id="dm-save-file">保存文件</button>
     <button class="btn ghost" id="dm-pick-status">查看进行中</button>
+  </div>
+
+  <div class="dm-sep"></div>
+
+  <div class="card-title" style="margin-bottom:14px">生命周期钩子 · 禁止关闭</div>
+  <div class="dm-row">
+    <span class="dm-label">on_disable</span>
+    <button class="btn" id="dm-lock">禁止关闭插件</button>
+    <span class="dm-state" id="dm-lock-state">当前：允许关闭</span>
+  </div>
+  <div class="dm-tip">
+    开启后，在面板「插件」页点这个插件的开关尝试停用，会被
+    <code>before_disable</code> 钩子拒绝 —— 开关自动弹回，右下角提示原因。
+    这是演示「插件有权说不」。
   </div>
 
   <div class="dm-sep"></div>
@@ -164,6 +185,49 @@
   $('dm-pick-dir').onclick = () => run('pick_dir', '选择目录');
   $('dm-save-file').onclick = () => run('save_file', '保存文件');
   $('dm-pick-status').onclick = () => run('pick_status', '进行中请求');
+
+  /* ---- 禁止关闭插件 ---- */
+  //
+  // 点一下翻转 lock_disable，插件侧 before_disable 钩子据此决定
+  // 要不要拒绝面板的停用请求。
+  //
+  // 状态从设置里读（lock_disable 是插件自己 set_setting 写的），
+  // 刷新页面后仍然保持。
+  const lockBtn = $('dm-lock');
+  const lockState = $('dm-lock-state');
+
+  function paintLock(on) {
+    // 按钮写的是「点下去会做什么」，不是当前状态：
+    //   未锁定 → 「禁止关闭插件」（点它就锁上）
+    //   已锁定 → 「允许关闭插件」（点它就解锁）
+    //
+    // 锁定状态本身很危险（关不掉插件），用红色提醒；
+    // 解锁动作是恢复，用普通样式即可。
+    lockBtn.textContent = on ? '允许关闭插件' : '禁止关闭插件';
+    lockBtn.classList.toggle('danger', on);
+    lockState.textContent = on ? '当前：禁止关闭' : '当前：允许关闭';
+    lockState.style.color = on ? 'var(--rose-400)' : 'var(--text-3)';
+  }
+
+  async function refreshLock() {
+    // 设置值通过 /settings 接口拿（面板已合并插件自己写的键）。
+    // 返回结构是 { success, values: {...}, fields: [...] } —— 值在 values 里。
+    //
+    // 注入的 `api(p)` 已经带上了 `/plugins/<id>` 前缀，传相对路径即可。
+    try {
+      const r = await api('/settings');
+      const v = (r && r.values) || {};
+      paintLock(String(v.lock_disable || '') === '1');
+    } catch (_) {
+      paintLock(false);
+    }
+  }
+
+  lockBtn.onclick = async () => {
+    await run('toggle_lock', '切换禁止关闭');
+    await refreshLock();
+  };
+  refreshLock();
 
   $('dm-clear').onclick = () => {
     lines.length = 0;
