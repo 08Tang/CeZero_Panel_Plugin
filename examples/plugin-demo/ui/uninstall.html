@@ -1,0 +1,149 @@
+<!--
+  开发示例 · 卸载页面
+
+  这是一个**最小示例**，演示插件如何自定义卸载流程。
+
+  面板点「卸载」时会把这一页内联渲染到弹窗里（和插件普通页一样，
+  不套 iframe），所以字体、间距、主题变量都和面板一致。
+
+  ## 约定
+
+  插件把用户的选择写进 `root.dataset.uninstallOpts`（JSON 字符串），
+  面板点「确认卸载」时读它：
+
+    root.dataset.uninstallOpts = JSON.stringify({
+      remove_config: true,   // 是否删配置（false = 只停用，什么都不删）
+      remove_dir: true,      // 是否删整个插件目录（false = 只删 dll + toml）
+    });
+
+  没写这个属性时，面板按默认值（全删）执行。
+
+  ## 为什么删文件不在这里做
+
+  这段代码跑在 demo.dll 里。dll 在停用前一直被面板占用，
+  删自己的目录会失败。正确顺序是：
+
+    面板停用插件（FreeLibrary 释放 dll）→ 面板删文件
+
+  所以插件只负责「问用户要删什么」，删的动作由面板代劳。
+-->
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<style>
+  .du-lead {
+    font-size: 12.5px;
+    line-height: 1.7;
+    color: var(--text-2);
+    margin-bottom: 16px;
+  }
+  .du-lead b { color: var(--text-1); font-weight: 620; }
+
+  .du-group {
+    border: 1px solid var(--line-1);
+    border-radius: var(--radius-md);
+    overflow: hidden;
+    margin-bottom: 12px;
+  }
+  .du-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 11px;
+    padding: 13px 14px;
+    cursor: pointer;
+    transition: background var(--dur-1);
+  }
+  /* 勾选框对齐到标题行 */
+  .du-row .du-check { margin-top: 2px; }
+  .du-row + .du-row { border-top: 1px solid var(--line-1); }
+  .du-row:hover { background: var(--surface-1); }
+  .du-row-txt { flex: 1; min-width: 0; }
+  .du-row-title { font-size: 12.5px; font-weight: 600; color: var(--text-1); }
+  .du-row-sub {
+    font-size: 11.5px;
+    color: var(--text-3);
+    margin-top: 3px;
+    line-height: 1.55;
+  }
+  .du-check {
+    width: 17px;
+    height: 17px;
+    flex: 0 0 17px;
+    accent-color: var(--accent, #6366f1);
+    cursor: pointer;
+  }
+  .du-note {
+    font-size: 11.5px;
+    color: var(--text-4);
+    line-height: 1.6;
+    padding: 10px 12px;
+    border-radius: var(--radius-md);
+    background: var(--surface-1);
+  }
+  .du-note code {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-2);
+  }
+</style>
+</head>
+<body>
+
+<div class="du-lead">
+  即将卸载 <b>开发示例</b> 插件。
+</div>
+
+<div class="du-group">
+  <label class="du-row">
+    <input type="checkbox" class="du-check" id="du-config" checked>
+    <div class="du-row-txt">
+      <div class="du-row-title">删除插件配置</div>
+      <div class="du-row-sub">
+        清除设置里的「备注」等条目。取消勾选则只停用插件，配置保留。
+      </div>
+    </div>
+  </label>
+
+  <label class="du-row">
+    <input type="checkbox" class="du-check" id="du-dir" checked>
+    <div class="du-row-txt">
+      <div class="du-row-title">删除整个插件目录</div>
+      <div class="du-row-sub">
+        连 ui/、日志一起删。取消勾选则只删 <b>demo.dll</b> 和 <b>plugin.toml</b>。
+      </div>
+    </div>
+  </label>
+</div>
+
+<div class="du-note">
+  本页是 SDK 示例：插件只需把选择写进 <code>root.dataset.uninstallOpts</code>，
+  删文件由面板完成（dll 占用问题只有宿主能解决）。
+</div>
+
+<script>
+  const cfg = root.querySelector('#du-config');
+  const dir = root.querySelector('#du-dir');
+
+  function sync() {
+    // 不删配置 = 只停用，删目录没有意义，禁用避免矛盾组合
+    const canDir = cfg.checked;
+    dir.disabled = !canDir;
+    if (!canDir) dir.checked = false;
+    const row = dir.closest('.du-row');
+    row.style.opacity = canDir ? '1' : '0.45';
+    row.style.cursor = canDir ? 'pointer' : 'not-allowed';
+
+    // 回传给面板
+    root.dataset.uninstallOpts = JSON.stringify({
+      remove_config: cfg.checked,
+      remove_dir: dir.checked,
+    });
+  }
+  cfg.addEventListener('change', sync);
+  dir.addEventListener('change', sync);
+  sync();
+</script>
+
+</body>
+</html>

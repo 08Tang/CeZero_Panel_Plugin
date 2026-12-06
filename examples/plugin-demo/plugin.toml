@@ -45,6 +45,13 @@ auto_start = false
 [ui]
 mode = "inline"
 
+# 卸载页面（可选）：声明后，面板点「卸载」时会内联渲染这一页，
+# 让插件自己展示要清理什么、收集用户的选择。
+#
+# 不声明则面板提示「插件未定义卸载功能，是否强制卸载」，
+# 确认后按默认值（删配置 + 删整个目录）执行。
+uninstall = "ui/uninstall.html"
+
 [[ui.pages]]
 id = "overview"
 title = "概览"
