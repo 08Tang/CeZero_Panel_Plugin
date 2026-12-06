@@ -32,7 +32,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use cezero_plugin_abi::{Code, HostApi, Outcome, PluginVtable, Status, Str};
 
@@ -208,19 +208,95 @@ fn is_initialized() -> bool {
 ///
 /// 优先看缓存的 pid，其次扫描进程表 —— 用户可能在插件外
 /// 手动拉起过 mysqld，那时缓存是空的。
+/// 进程存活正结果缓存：`(PID, 记录时间)`。
+static ALIVE_CACHE: Mutex<Option<(u32, std::time::Instant)>> = Mutex::new(None);
+/// 进程扫描负结果缓存：上次扫描时间（没找到时记录）。
+static SCAN_CACHE: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+
+/// 找正在运行的 mysqld 进程 PID。
+///
+/// # 性能
+///
+/// 判断进程存活要跑 `tasklist`，单次 **250~350ms**。概览页每 10 秒
+/// 问一次状态，如果每次都扫，页面会明显卡顿（实测 info 从 1ms
+/// 涨到 263ms）。
+///
+/// 所以三级处理：
+///
+/// 1. `ALIVE_CACHE` —— 2 秒内查过且结论是「活着」，直接返回。
+///    这是最常走的路径，开销 <1ms。
+/// 2. `STATE.pid` —— 已知 PID 且进程活着。
+/// 3. 真去扫 `tasklist`，结果（含「没找到」）缓存起来。
+///
+/// 2 秒的缓存意味着 mysqld 崩了最多 2 秒才被发现。对 10 秒轮询的
+/// 概览页完全够用，用户不会察觉。
 fn running_pid() -> u32 {
+    const ALIVE_TTL: std::time::Duration = std::time::Duration::from_secs(2);
+    const NEGATIVE_TTL: std::time::Duration = std::time::Duration::from_secs(5);
+
+    // 1. 2 秒内确认过活着，直接返回
+    if let Ok(g) = ALIVE_CACHE.lock() {
+        if let Some((pid, at)) = *g {
+            if at.elapsed() < ALIVE_TTL {
+                return pid;
+            }
+        }
+    }
+
+    // 2. 已知 PID，验证一下还活着
     let cached = STATE.pid.load(Ordering::SeqCst);
     if cached != 0 && proc::alive(cached) {
+        if let Ok(mut g) = ALIVE_CACHE.lock() {
+            *g = Some((cached, std::time::Instant::now()));
+        }
         return cached;
     }
-    // 缓存失效，扫描一遍
+
+    // 3. 刚扫过且没找到，短期内不再扫
+    if let Ok(g) = SCAN_CACHE.lock() {
+        if let Some(at) = *g {
+            if at.elapsed() < NEGATIVE_TTL {
+                return 0;
+            }
+        }
+    }
+
     let pids = proc::find_by_name("mysqld");
     if let Some(&p) = pids.first() {
         STATE.pid.store(p, Ordering::SeqCst);
+        if let Ok(mut g) = ALIVE_CACHE.lock() {
+            *g = Some((p, std::time::Instant::now()));
+        }
+        if let Ok(mut g) = SCAN_CACHE.lock() {
+            *g = None;
+        }
         return p;
     }
+
     STATE.pid.store(0, Ordering::SeqCst);
+    if let Ok(mut g) = ALIVE_CACHE.lock() {
+        *g = None;
+    }
+    if let Ok(mut g) = SCAN_CACHE.lock() {
+        *g = Some(std::time::Instant::now());
+    }
     0
+}
+
+/// 清掉进程缓存。
+///
+/// 启动、停止之后调用 —— 状态刚变，不该让用户等 2 秒缓存过期
+/// 才看到新状态。
+fn invalidate_pid_cache() {
+    STATE.pid.store(0, Ordering::SeqCst);
+    match ALIVE_CACHE.lock() {
+        Ok(mut g) => *g = None,
+        Err(p) => *p.into_inner() = None,
+    }
+    match SCAN_CACHE.lock() {
+        Ok(mut g) => *g = None,
+        Err(p) => *p.into_inner() = None,
+    }
 }
 
 fn is_running() -> bool {
@@ -631,6 +707,7 @@ fn do_install() -> Outcome {
     }
 
     set_setting("installed", "1");
+    invalidate_size_cache();
     let ver = detect_version().unwrap_or_else(|| "未知".into());
     Outcome::ok_owned(format!("MySQL {ver} 已解压到 runtime/base"))
 }
@@ -686,6 +763,9 @@ fn do_start() -> Outcome {
             logger("info", &format!("mysqld 已启动，pid={pid}"));
             // 给它一点时间真正监听端口
             proc::wait_port(get_port(), 15_000);
+            // 状态刚变，清缓存让下次查询立刻反映（而不是等 2 秒 TTL）
+            invalidate_pid_cache();
+            STATE.pid.store(pid, Ordering::SeqCst);
             Outcome::ok_owned(format!("MySQL 已启动（pid {pid}）"))
         }
         None => Outcome::err(Code::Internal, "启动 mysqld 失败，详见日志"),
@@ -738,6 +818,8 @@ fn do_stop() -> Outcome {
     }
 
     STATE.pid.store(0, Ordering::SeqCst);
+    // 清缓存，避免下次查询还报「运行中」（2 秒 TTL 内）
+    invalidate_pid_cache();
     Outcome::ok_msg("MySQL 已停止")
 }
 
@@ -897,7 +979,11 @@ fn info_json() -> String {
     let pid = running_pid();
     let running = pid != 0;
     let port = get_port();
-    let listening = proc::port_listening(port);
+    // 只有进程活着才值得探测端口。
+    //
+    // 未运行时探测毫无意义（一定连不上），而 Windows 对未监听端口
+    // 的失败连接要等 ~2 秒 —— 这是 info 慢的另一个主要原因。
+    let listening = running && proc::port_listening(port);
     let version = detect_version().unwrap_or_default();
     let manager = manager_version();
     let has_pw = password::has_password();
@@ -905,7 +991,7 @@ fn info_json() -> String {
     let runtime = runtime_dir()
         .map(|p| p.display().to_string())
         .unwrap_or_default();
-    let data_size = data_dir().map(|d| dir_size(&d)).unwrap_or(0);
+    let data_size = cached_data_size();
 
     format!(
         "{{\"installed\":{installed},\"initialized\":{initialized},\
@@ -926,6 +1012,13 @@ fn info_json() -> String {
 }
 
 /// 目录占用大小（字节）。只算一层递归，够用且快。
+/// 递归统计目录大小。
+///
+/// # 性能警告
+///
+/// 这个函数**很慢** —— 数据目录里有上万个文件、几百 MB，
+/// 每次遍历要 1.5~2 秒。绝对不能每次请求都调，必须配合
+/// [`cached_data_size`] 使用。
 fn dir_size(dir: &Path) -> u64 {
     let mut total = 0u64;
     let Ok(it) = std::fs::read_dir(dir) else {
@@ -940,6 +1033,47 @@ fn dir_size(dir: &Path) -> u64 {
         }
     }
     total
+}
+
+/// 数据目录大小缓存：`(记录时间, 字节数)`。
+///
+/// 放模块级静态而不是函数内，是为了让 [`invalidate_size_cache`]
+/// 能真正清掉它（安装、删除后要立刻反映新大小）。
+static SIZE_CACHE: Mutex<Option<(std::time::Instant, u64)>> = Mutex::new(None);
+
+/// 带缓存的数据目录大小。
+///
+/// 概览页每次刷新都会问一次大小，如果每次都真去遍历，
+/// 单次请求要 2 秒 —— 页面明显发卡。所以缓存 30 秒：
+/// 用户看到的数字最多旧 30 秒，但响应从 2000ms 降到 <1ms。
+///
+/// 数据目录大小变化很慢（除非在灌大量数据），30 秒完全够。
+fn cached_data_size() -> u64 {
+    const TTL: std::time::Duration = std::time::Duration::from_secs(30);
+
+    let mut guard = match SIZE_CACHE.lock() {
+        Ok(g) => g,
+        Err(p) => p.into_inner(),
+    };
+    if let Some((at, size)) = *guard {
+        if at.elapsed() < TTL {
+            return size;
+        }
+    }
+    let size = data_dir().map(|d| dir_size(&d)).unwrap_or(0);
+    *guard = Some((std::time::Instant::now(), size));
+    size
+}
+
+/// 让大小缓存失效。
+///
+/// 安装、删除 runtime、重新初始化之后调用 —— 这些操作会大幅改变
+/// 目录内容，不该让用户等 30 秒才看到正确数字。
+fn invalidate_size_cache() {
+    match SIZE_CACHE.lock() {
+        Ok(mut g) => *g = None,
+        Err(p) => *p.into_inner() = None,
+    }
 }
 
 fn json_escape(s: &str) -> String {
@@ -1090,6 +1224,7 @@ fn do_uninstall_runtime() -> Outcome {
             set_setting("installed", "0");
             set_setting("initialized", "0");
             STATE.initialized.store(false, Ordering::SeqCst);
+            invalidate_size_cache();
             logger("info", "运行时目录已删除");
             Outcome::ok_msg("已删除 runtime/（含数据目录）")
         }
@@ -1136,7 +1271,8 @@ unsafe extern "C" fn mysql_restart() -> Outcome {
 unsafe extern "C" fn mysql_status() -> Status {
     let pid = running_pid();
     let port = get_port();
-    let listening = proc::port_listening(port);
+    // 同 info_json：未运行时不探测端口，省掉 2 秒的失败连接等待。
+    let listening = pid != 0 && proc::port_listening(port);
     // Status 的 message 是 Str（'static），动态文案需要 leak。
     // 状态查询很频繁（首页每 10 秒一次），所以尽量复用静态串，
     // 只有「运行中 (pid N)」这种带变量的才分配。

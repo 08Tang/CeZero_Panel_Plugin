@@ -116,8 +116,35 @@
 
   function render() {
     const i = S.info;
+    const installed = !!i.installed;
+    const inited = !!i.initialized;
     const running = !!i.running;
     const hasPw = !!i.has_password;
+
+    // 未安装时整页禁用 —— 没有 mysqld，改密/强制改密都无从谈起。
+    // 给一句明确的引导，而不是让用户点一堆灰色按钮猜原因。
+    if (!installed) {
+      R.innerHTML = `
+        <div class="ma-card">
+          <div class="ma-title">MySQL 尚未安装</div>
+          <div class="ma-desc">
+            账号管理需要先安装 MySQL。到「安装」页选择压缩包并完成安装、初始化，
+            这里才会显示密码管理功能。
+          </div>
+          <button class="btn primary" id="ma-goto-install">前往安装</button>
+        </div>`;
+      const b = R.querySelector('#ma-goto-install');
+      if (b) b.onclick = () => {
+        const tab = [...document.querySelectorAll('.plugin-page-tabs button')]
+          .find((x) => /安装/.test(x.textContent));
+        if (tab) tab.click();
+      };
+      return;
+    }
+
+    // 已安装但未初始化：能看密码（一般也没有），但改密还没意义
+    const canChange = running;
+    const canForce = inited;
 
     R.innerHTML = `
       <!-- 初始密码 -->
@@ -177,7 +204,7 @@
           <input class="ma-input" id="ma-new2" type="password" placeholder="再输一次" autocomplete="off">
         </div>
         <div class="ma-row">
-          <button class="btn primary" id="ma-change" ${running ? '' : 'disabled'}>修改密码</button>
+          <button class="btn primary" id="ma-change" ${canChange ? '' : 'disabled'}>修改密码</button>
         </div>
       </div>
 
@@ -204,7 +231,7 @@
           <input class="ma-input" id="ma-fnew2" type="password" placeholder="再输一次" autocomplete="off">
         </div>
         <div class="ma-row">
-          <button class="btn danger" id="ma-force">强制修改密码</button>
+          <button class="btn danger" id="ma-force" ${canForce ? '' : 'disabled'}>强制修改密码</button>
         </div>
       </div>
     `;

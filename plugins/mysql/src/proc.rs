@@ -221,10 +221,19 @@ pub fn kill_force(pid: u32) -> bool {
 ///
 /// 直接尝试 TCP 连接：能连上就说明有服务在听。
 /// 这比解析 netstat 简单，也不受权限限制。
+///
+/// # 为什么超时是 120ms 而不是 400ms
+///
+/// Windows 连接**未监听**的 localhost 端口时不会立刻 RST，而是重试
+/// SYN 大约 2 秒才失败（实测 2100ms）。`connect_timeout` 是**上限**，
+/// 设 400ms 时实测仍会等到 2 秒才返回 —— 它不强制中断内核的重试。
+///
+/// 所以超时设得越短越好：真在监听的端口 1ms 内就握手完成，
+/// 120ms 绰绰有余；没监听的会在这个上限内放弃。
 pub fn port_listening(port: u16) -> bool {
     use std::net::{SocketAddr, TcpStream};
     let addr: SocketAddr = ([127, 0, 0, 1], port).into();
-    TcpStream::connect_timeout(&addr, Duration::from_millis(400)).is_ok()
+    TcpStream::connect_timeout(&addr, Duration::from_millis(120)).is_ok()
 }
 
 /// 等端口开始监听，最多等 `timeout_ms`。

@@ -88,6 +88,7 @@
 
   function render() {
     const i = S;
+    const installed = !!i.installed;
     R.innerHTML = `
       <!-- 端口 -->
       <div class="mc-card">
@@ -99,9 +100,11 @@
         <div class="mc-row">
           <span class="mc-label">端口</span>
           <input class="mc-input" id="mc-port" type="number" min="1" max="65535"
-                 value="${esc(i.port || 3306)}">
-          <button class="btn" id="mc-save-port">保存</button>
-          ${i.running ? '<span style="font-size:11.5px;color:var(--amber-400)">运行中，改完需重启</span>' : ''}
+                 value="${esc(i.port || 3306)}" ${installed ? '' : 'disabled'}>
+          <button class="btn" id="mc-save-port" ${installed ? '' : 'disabled'}>保存</button>
+          ${!installed
+            ? '<span style="font-size:11.5px;color:var(--text-4)">安装后才能改端口</span>'
+            : (i.running ? '<span style="font-size:11.5px;color:var(--amber-400)">运行中，改完需重启</span>' : '')}
         </div>
       </div>
 
