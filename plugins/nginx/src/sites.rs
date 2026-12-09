@@ -266,7 +266,14 @@ impl Site {
         })
     }
 
-    /// 序列化成 JSON（单行）。
+    /// 序列化成 JSON（单行），用于**持久化**。
+    ///
+    /// 注意这里存的是 `root` 的**原始值**，不是 `effective_root()`。
+    /// 用户留空时存空字符串，读回来再算默认目录 —— 这样换安装位置
+    /// 站点目录能自动跟着走。如果这里存算好的绝对路径，就等于把
+    /// 「跟随默认」变成了「写死」。
+    ///
+    /// 要展示给前端时用 [`Site::to_json_view`]。
     pub fn to_json(&self) -> String {
         let domains = self
             .domains
@@ -348,6 +355,40 @@ impl Site {
             created_at = json_escape(&self.created_at),
             remark = json_escape(&self.remark),
         )
+    }
+
+    /// 序列化成 JSON 供**前端展示**用。
+    ///
+    /// 与 [`Site::to_json`] 的区别只有一个：`root` 给的是
+    /// `effective_root()`（实际生效的目录），这样编辑页面能显示站点
+    /// 到底在用哪个文件夹，而不是一个空输入框。
+    ///
+    /// 同时附上 `root_raw`（用户真正填过的值，可能为空），页面保存时
+    /// 用它来判断用户有没有改过、要不要继续跟随默认目录。
+    ///
+    /// 绝不能拿这个方法的输出直接落盘 —— 那会把默认目录写死。
+    pub fn to_json_view(&self) -> String {
+        // 先拿到持久化形态，再把其中的 "root" 字段替换成实际生效值。
+        //
+        // 用替换而不是重新拼一遍整串：字段太多，重复维护迟早漏。
+        // `to_json` 里的 root 字段格式固定是 `"root":"<转义后的值>"`，
+        // 且 root 是结构体里唯一以 `"root":` 开头的键（root_raw 不存在
+        // 于 to_json 里），所以定位是唯一的。
+        let base = self.to_json();
+        let raw_escaped = json_escape(&self.root);
+        let eff_escaped = json_escape(&self.effective_root());
+        let needle = format!("\"root\":\"{raw_escaped}\"");
+        let replaced = base.replacen(
+            &needle,
+            &format!("\"root\":\"{eff_escaped}\",\"root_raw\":\"{raw_escaped}\""),
+            1,
+        );
+        // 兜底：万一没匹配上（字段格式变了），至少别把 root 弄丢
+        if replaced == base {
+            let trimmed = base.trim_end_matches('}');
+            return format!("{trimmed},\"root_raw\":\"{raw_escaped}\"}}");
+        }
+        replaced
     }
 
     /// 主域名（`domains` 的第一个），列表里用它排序。
@@ -1502,7 +1543,7 @@ pub fn action_list() -> Outcome {
                     // 列表里带上显示名、创建时间、可访问地址
                     format!(
                         "{},\"display\":\"{}\",\"created\":\"{}\",\"urls\":{}}}",
-                        s.to_json().trim_end_matches('}'),
+                        s.to_json_view().trim_end_matches('}'),
                         json_escape(s.display_name()),
                         json_escape(&format_unix_date(&s.created_at)),
                         site_urls_json(s)
@@ -1560,7 +1601,7 @@ pub fn action_get() -> Outcome {
         return Outcome::ok_owned("{\"ok\":false,\"error\":\"缺少站点标识\"}".into());
     };
     match load_site(&id) {
-        Ok(site) => Outcome::ok_owned(format!("{{\"ok\":true,\"site\":{}}}", site.to_json())),
+        Ok(site) => Outcome::ok_owned(format!("{{\"ok\":true,\"site\":{}}}", site.to_json_view())),
         Err(e) => Outcome::ok_owned(format!(
             "{{\"ok\":false,\"error\":\"{}\"}}",
             json_escape(&e)

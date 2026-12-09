@@ -897,6 +897,20 @@
 
   /* ---------------- 编辑器 ---------------- */
 
+  /// 打开编辑器时「站点根目录」输入框里显示的原始值。
+  ///
+  /// 编辑已有站点时，输入框显示的是**实际生效**的目录（可能来自后端
+  /// 算出的默认值），而保存要提交的是用户真正填过的值。保存时比较
+  /// 输入框当前值和这个原始值：
+  ///
+  /// - 一样  → 用户没动过，提交 root_raw（可能为空 = 继续跟随默认目录）
+  /// - 不一样 → 用户改过，提交输入框的值
+  ///
+  /// 不用「监听 input 事件记一个 touched 标志」：那个标志容易被
+  /// 程序化赋值、浏览器自动填充之类的事情误置，一旦误判就会把
+  /// 「留空自动跟随」变成写死的绝对路径。
+  let rootOriginal = '';
+
   function closeEditor() {
     if (mask) { mask.remove(); mask = null; }
     editing = null;
@@ -982,7 +996,12 @@
                          placeholder="留空 = www/${esc(s.id || '站点标识')}">
                   <button class="btn ghost sm" id="f-root-pick" title="选择目录">…</button>
                 </div>
-                <div class="hint">留空则自动用 nginx.exe 同级 www 目录下的站点名文件夹</div>
+                <div class="hint">
+                  留空则自动用 nginx.exe 同级 www 目录下的站点名文件夹
+                  ${s.root_raw
+                    ? `<button class="btn ghost sm" id="f-root-reset" style="margin-left:6px">恢复默认</button>`
+                    : ''}
+                </div>
               </div>
             </div>
 
@@ -1323,8 +1342,12 @@
 
     // —— 选择目录 ——
 
+    // 记下输入框的初始显示值，保存时用来判断用户有没有改过
+    const rootInput = mask.querySelector('#f-root');
+    rootOriginal = rootInput ? rootInput.value.trim() : '';
+
     mask.querySelector('#f-root-pick').onclick = async () => {
-      const cur = mask.querySelector('#f-root');
+      const cur = rootInput;
       const btn = mask.querySelector('#f-root-pick');
       btn.disabled = true;
       try {
@@ -1339,6 +1362,15 @@
         btn.disabled = false;
       }
     };
+
+    // 「恢复默认」：清空输入框 = 回到留空状态，后端会用默认 www/<站点>
+    const resetBtn = mask.querySelector('#f-root-reset');
+    if (resetBtn) {
+      resetBtn.onclick = () => {
+        rootInput.value = '';
+        toast('已恢复默认目录，保存后生效', 'ok', 2400);
+      };
+    }
 
     // —— 证书上传 ——
 
@@ -1469,7 +1501,16 @@
       port: Number(g('f-port')) || 80,
       ssl: sslOn,
       ssl_port: Number(g('f-ssl-port')) || 443,
-      root: g('f-root'),
+      // 站点根目录：输入框显示的是实际生效的目录（空时由后端算出默认值），
+      // 那个值只用于展示。用户没改过就提交 root_raw —— 保留「留空自动跟随
+      // 默认目录」的语义，否则会把相对默认变成一个写死的绝对路径，
+      // 以后换安装位置站点就找不到了。
+      root: (() => {
+        const shown = g('f-root');
+        // 没改过就提交 root_raw —— 保留「留空自动跟随默认目录」的语义
+        if (isEdit && shown === rootOriginal) return isEdit.root_raw || '';
+        return shown;
+      })(),
       php: phpOn,
       php_port: Number(g('f-php-port')) || 9000,
       index: indexList,
